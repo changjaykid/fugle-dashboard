@@ -202,6 +202,12 @@ class FollowAndJournalTests(unittest.TestCase):
         self.assertEqual(journal.evaluate(store)['settled'], 1)
         st = journal.stats(store)
         self.assertEqual((st['proposed'], st['closed'], st['exits']['stop']), (1, 1, 1))
+        # A pick the gate held back is followed too, and counted apart from the rule's own proposals.
+        store.set_meta('daily_scan', {'version': swing.VERSION, 'day': days[28],
+                                      'candidates': [], 'held_back': [dict(c, symbol='2317')]})
+        journal.record(store); journal.evaluate(store)
+        held = journal.stats(store, held_back=True)
+        self.assertEqual((held['proposed'], journal.stats(store)['proposed']), (1, 1))
 
 
 if __name__ == '__main__':

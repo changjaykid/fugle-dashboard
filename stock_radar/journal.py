@@ -56,10 +56,13 @@ def evaluate(store):
     return {'status': 'ok', 'settled': settled}
 
 
-def stats(store, version=swing.VERSION):
-    """What the rule's own proposals have done so far, under the current version only."""
+def stats(store, version=swing.VERSION, held_back=False):
+    """What the rule's own proposals have done so far, under the current version only.
+
+    held_back=True: the picks the market gate kept out instead, followed the same way. Set beside the
+    proposals they say whether the gate is keeping out losers or winners."""
     rows = [json.loads(p) for (p,) in store.db.execute('SELECT payload FROM scan_journal')]
-    rows = [r for r in rows if r.get('version') == version and not r.get('held_back')]
+    rows = [r for r in rows if r.get('version') == version and bool(r.get('held_back')) == held_back]
     out = {'proposed': len(rows)}
     closed = [r['outcome'] for r in rows if (r.get('outcome') or {}).get('status') == 'closed']
     out['unfilled'] = sum((r.get('outcome') or {}).get('status') == 'unfilled' for r in rows)

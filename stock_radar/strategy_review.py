@@ -114,6 +114,14 @@ def journal_evidence(store):
         out.update({'決策日誌每筆平均百分比': st['mean_pct'], '決策日誌中位數百分比': st['median_pct'],
                     '決策日誌勝率百分比': st['win_pct'], '決策日誌平均持有交易日': st['held'],
                     '決策日誌出場方式次數': st['exits']})
+    # The picks the market gate kept out, followed as if bought. Without them the review could not say
+    # whether the gate was right: 12-07 it listed this as missing, while 44 such picks sat in the journal.
+    held = journal.stats(store, held_back=True)
+    out.update({'大盤條件擋下的選股筆數': held['proposed'], '擋下的選股已結筆數': held['closed'],
+                '擋下的選股未成交筆數': held['unfilled'], '擋下的選股持有中筆數': held['open']})
+    if held['closed']:
+        out.update({'擋下的選股每筆平均百分比': held['mean_pct'], '擋下的選股勝率百分比': held['win_pct'],
+                    '擋下的選股出場方式次數': held['exits']})
     return out
 
 
@@ -122,7 +130,8 @@ def prompt(data):
             '事件或新聞；沒有證據就寫在 evidence_gaps。全部使用繁體中文，只輸出 JSON。\n'
             'summary：這 10 個交易日規則做了什麼、哪裡有效哪裡無效，100～300 字，'
             '必須拿帳戶已結交易的勝率、平均獲利與平均虧損，和選定規則時的回測數字比較，說明優勢是否還在；'
-            '決策日誌有已結筆數時也一併比較。已結交易若多數是上一版規則進場的，要說明這一點，'
+            '決策日誌有已結筆數時也一併比較。大盤條件擋下的選股有已結筆數時，要說明擋下的是賺錢還是虧錢的單，'
+            '也就是大盤條件擋得對不對。已結交易若多數是上一版規則進場的，要說明這一點，'
             '不要把上一版的結果當成現行規則的成績。\n'
             f"proposals：對設定的具體修改建議，0～4 項，setting 只能是 {'、'.join(TUNABLE)} 其中之一；"
             'from_value 與 to_value 都寫成字串；why 要指向下列的某個數字；'
