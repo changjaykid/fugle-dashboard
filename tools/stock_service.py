@@ -152,6 +152,12 @@ def main():
             # the export, which publishes it. Primary, not secondary: a day with no scan is a day the
             # account must not trade, and that should fail loudly rather than quietly do nothing.
             run([PY,'-m','stock_radar.daily_scan','--db',str(D/'prod.db')])
+            # The parallel revenue-surprise account (revenue_book, 2026-12-16): last month's MOPS table, and
+            # on the first trading day after the 10th the list it buys at that day's open. The list must be
+            # written by this 06:30 run; one written after the open is never traded.
+            secondary([PY,'-m','stock_radar.revenue_book','sync','--db',str(D/'prod.db')],'revenue sync',attempts=3)
+            if a.task=='refresh':
+                secondary([PY,'-m','stock_radar.revenue_book','plan','--db',str(D/'prod.db')],'revenue plan')
             # What each company does, for the page and the morning message (MOPS, cached ninety days).
             # Secondary: a missing description costs a line of text, not the day.
             secondary([PY,'-m','stock_radar.profile','--db',str(D/'prod.db')],'profile')
@@ -172,6 +178,8 @@ def main():
                 # now says when it happened.
                 secondary([PY,'-m','stock_radar.paper_runner','--db',str(D/'prod.db'),
                            '--out',str(D/'paper-latest.json')],'paper_runner')
+                secondary([PY,'-m','stock_radar.revenue_book','run','--db',str(D/'prod.db'),
+                           '--out',str(D/'revenue-latest.json')],'revenue_book')
                 secondary([PY,'-m','stock_radar.close_review','--db',str(D/'prod.db'),'--send'],'close_review')
                 # The research-anchor expiry notice is gone. It reported on the valuation
                 # engine, which decides nothing the account trades or the morning list

@@ -26,16 +26,28 @@ def paper_text(day, folder=None):
     return body['text']
 
 
-def text(day, account):
+def revenue_text(day, folder=None):
+    """The parallel revenue-surprise account's line for `day` (revenue_book), or None."""
+    folder = folder or (Path.home() / 'kid-agent-data/stock-radar')
+    try:
+        body = json.loads((folder / 'revenue-latest.json').read_text())
+    except (ValueError, OSError):
+        return None
+    return body['text'] if body.get('day') == day and body.get('status') == 'ok' and body.get('text') else None
+
+
+def text(day, account, revenue=None):
     lines = [f'台股收盤 {day}', '']
     lines.append(account or '模擬帳戶今天的結算尚未完成；服務的狀態訊息會說明原因。')
+    if revenue:
+        lines += ['', revenue]
     return '\n'.join(lines)
 
 
 def run(s, now, send=False, folder=None):
     day = str(last_completed_day(now, s.meta('trading_calendar')))
     account = paper_text(day, folder)
-    body = text(day, account)
+    body = text(day, account, revenue_text(day, folder))
     s.set_meta('close_review', {'at': now.isoformat(), 'day': day, 'account': account is not None})
     if send:
         from .cli import _bot_token, _send_with_outbox
