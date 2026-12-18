@@ -107,6 +107,38 @@ class RunnerTests(unittest.TestCase):
                          [('stop', 531.0, 2)])
         self.assertIn('補跑 2 個交易日', paper_runner.text(out))
 
+    def test_a_split_while_held_restates_the_position_instead_of_stopping_it(self):
+        # Bought 590 x 100 shares, stop 531. A 1:4 split: the next bar trades near 150.
+        store, folder = store_with(['2026-04-02', '2026-04-03'],
+                                   {'2026-04-02': {'2330': [600, 610, 580, 600, 100]},
+                                    '2026-04-03': {'2330': [150, 152, 148, 151, 400]}})
+        self.addCleanup(shutil.rmtree, folder)
+        self.addCleanup(store.close)
+        book = paper.Book(strategy.SETTINGS['starting_cash'], started_day='2026-04-01')
+        held = book.buy('2330', '台積電', 'stock', 100, 590, '2026-04-01', '2026-04-01T13:30:00+08:00',
+                        plan={'stop': 531.0, 'target': 700})
+        held['peak'], held['armed'] = 600, False
+        book.save(store)
+        store.set_meta('paper_runner', {'last_day': '2026-04-02', 'orders': [order(limit=580)]})
+        out = paper_runner.session(store, NOW)
+        self.assertEqual(out['sold'], [])
+        position = paper.Book.load(store).positions['2330']
+        self.assertEqual(position['shares'], 397)   # the ratio is read from the closes: 151 / 600
+        self.assertAlmostEqual(position['entry'], 148.48, places=1)
+        self.assertAlmostEqual(position['stop'], 133.65, places=2)
+        self.assertEqual(out['restated'][0]['symbol'], '2330')
+        self.assertIn('股票分割', paper_runner.text(out))
+        # equity is unchanged by the split: the holding is worth what it was
+        self.assertGreater(paper.Book.load(store).equity(), strategy.SETTINGS['starting_cash'] * 0.98)
+
+    def test_a_resting_order_placed_before_a_split_is_restated_and_does_not_fill_at_any_price(self):
+        store, out = self.run_days(['2026-04-02', '2026-04-03'],
+                                   {'2026-04-02': {'2330': [600, 610, 595, 605, 100]},
+                                    '2026-04-03': {'2330': [152, 153, 150, 151, 400]}},
+                                   {'last_day': '2026-04-02', 'orders': [order(limit=590)]})
+        self.assertEqual(out['bought'], [])
+        self.assertEqual(out['queued'][0]['limit'], 147.0)   # 590 x 151/605, down to a tick
+
     def test_tonights_candidates_become_orders_and_a_held_symbol_is_not_ordered_twice(self):
         day = '2026-04-03'
         store, folder = store_with([day], {day: {'2330': [600, 610, 580, 605, 100]}})

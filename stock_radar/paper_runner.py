@@ -152,6 +152,30 @@ def advance(book, day, k, prices, orders, settings, source, schedule, scan):
     return out, resting
 
 
+def restate(book, orders, actions, last):
+    """Carry the book and resting orders across splits and capital reductions since `last`.
+
+    The bars this account reads are split-adjusted to the newest scale, but a position and an order keep
+    the prices of the day they were written. A 1:4 split after that day would leave a stop four times
+    above the market (a false stop and a fake 75% loss) and a buy limit four times above it (a fill at
+    any price). Every event after the last processed day is applied once, before any day is run."""
+    out = []
+    for symbol, events in actions.items():
+        for when, ratio in events:
+            if last and when <= last:
+                continue
+            if symbol in book.positions:
+                book.restate(symbol, when, ratio)
+                out.append({'symbol': symbol, 'name': book.positions[symbol]['name'], 'day': when,
+                            'ratio': ratio})
+            for o in orders:
+                if o['symbol'] == symbol:
+                    for field in ('limit', 'target', 'stop'):
+                        if o.get(field) is not None:
+                            o[field] = swing.tick(o[field] * ratio, down=field != 'target')
+    return out
+
+
 def session(store, now, settings=None, source='live'):
     """Advance the account through every cached trading day it has not processed yet.
 
@@ -167,7 +191,8 @@ def session(store, now, settings=None, source='live'):
     if last and last >= today:
         return {'status': 'already_done', 'day': today, 'last_day': last}
 
-    prices = market.split_adjust(market.load(store, 'prices', market.SCAN_DAYS))
+    raw = market.load(store, 'prices', market.SCAN_DAYS)
+    prices = market.split_adjust(raw)
     days = [d for d, _ in prices]
     pending = [d for d in days if (not last or d > last) and d <= today]
     if not pending:
@@ -180,6 +205,7 @@ def session(store, now, settings=None, source='live'):
     # one's, and are withdrawn rather than translated.
     orders = [o for o in (state.get('orders') or []) if 'limit' in o]
     retired = [o['symbol'] for o in (state.get('orders') or []) if 'limit' not in o]
+    restated = restate(book, orders, market.corporate_actions(raw), last)
     steps = []
     for day in pending:
         result, orders = advance(book, day, days.index(day), prices, orders, settings, source,
@@ -190,7 +216,7 @@ def session(store, now, settings=None, source='live'):
     out = {'status': 'ok', 'day': pending[-1], 'source': source, 'days': pending,
            'caught_up': pending[:-1], 'settled': merge('settled'), 'bought': merge('bought'),
            'sold': merge('sold'), 'withdrawn': merge('withdrawn'), 'skipped': merge('skipped'),
-           'retired_orders': retired, 'stale_marks': steps[-1]['stale_marks'],
+           'retired_orders': retired, 'restated': restated, 'stale_marks': steps[-1]['stale_marks'],
            'queued': steps[-1]['queued'],
            'behind': None if pending[-1] == today else today}
 
@@ -238,6 +264,8 @@ def text(result, store=None):
                  f"，市值 {p['holdings_value']:,.0f}")
     if result['queued']:
         lines.append('掛單中：' + '、'.join(f"{q['name']} {q['limit']:g}" for q in result['queued'][:8]))
+    for x in result.get('restated') or []:
+        lines.append(f"{x['name']} {x['day']} 股票分割／減資：持股與停損價已換算成新股數（不是虧損）")
     if result.get('retired_orders'):
         lines.append('換規則，取消舊規則留下的掛單：' + '、'.join(result['retired_orders']))
     if result['stale_marks']:
