@@ -124,6 +124,17 @@ class Book:
             'settles_on': release_day, 'cash_after': self.cash})
         return record
 
+    def restate(self, symbol, day, ratio):
+        """A split or capital reduction on `day`: the held position in the new shares. Prices (entry,
+        stop, peak, mark, target) times the ratio, shares over it, cost unchanged. Left alone a 1:4 split
+        reads as a 75% fall: it trips the stop and books a loss that never happened."""
+        position = self.positions[symbol]
+        position['shares'] = int(round(position['shares'] / ratio))
+        for field in ('entry', 'stop', 'stop_now', 'peak', 'mark', 'target'):
+            if position.get(field) is not None:
+                position[field] = round(position[field] * ratio, 4)
+        position.setdefault('actions', []).append([day, ratio])
+
     # --- valuation -----------------------------------------------------------------------------
     def mark(self, bars, day):
         """Mark open positions to the day's close. A symbol without a bar keeps its last mark."""

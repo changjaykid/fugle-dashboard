@@ -119,7 +119,8 @@ class Account(Fixture):
         result = rb.run(self.store, datetime(2027, 1, 11, 18, 0, tzinfo=TW))
         step = result['steps'][-1]
         self.assertEqual(len(step['bought']), rb.TOP)
-        self.assertTrue(all(b['price'] == 110.0 for b in step['bought']))
+        # Opened at 110, over the cap of 106 (the 100 close +6%); the low of 100 traded through it.
+        self.assertTrue(all(b['price'] == 106.0 and b['stop'] == 90.1 for b in step['bought']))
         book = rb.load_book(self.store)
         self.assertLessEqual(sum(p['shares'] * p['entry'] for p in book.positions.values()), rb.STARTING_CASH)
         self.assertIn('換股', rb.text(result))
@@ -154,6 +155,90 @@ class Account(Fixture):
         self.assertEqual([b['symbol'] for b in step['bought']], [symbols[0]])
 
 
+class Prices(Fixture):
+    """The entry cap and the stop (revenue-surprise-v2)."""
+    def opened(self, bar):
+        symbols, _ = Account.setup_month(self)
+        rb.plan(self.store, datetime(2027, 1, 11, 6, 31, tzinfo=TW))
+        rb.run(self.store, datetime(2027, 1, 8, 18, 0, tzinfo=TW))
+        self.day('2027-01-11', symbols, bar)
+        return symbols, rb.run(self.store, datetime(2027, 1, 11, 18, 0, tzinfo=TW))
+
+    def day(self, d, symbols, bar):
+        with self.store.transaction():
+            self.store.db.execute('INSERT OR REPLACE INTO market_days VALUES(?,?,?)', (
+                d, 'prices', json.dumps({s: list(bar) for s in symbols})))
+
+    def test_the_plan_carries_each_names_buy_limit_and_the_morning_message_shows_it(self):
+        symbols, _ = Account.setup_month(self)
+        plan = rb.plan(self.store, datetime(2027, 1, 11, 6, 31, tzinfo=TW))
+        self.assertTrue(all(p['close'] == 100.0 and p['cap'] == 106.0 for p in plan['picks']))
+        lines = rb.morning_lines(self.store.meta('revenue_plan'), '2027-01-11', 1500)
+        self.assertIn('昨收 +6%', lines[1])
+        self.assertIn(f"名{symbols[-1]} 106", lines[2])
+        self.assertEqual(rb.morning_lines(self.store.meta('revenue_plan'), '2027-01-12', 1500), [])
+        short = rb.morning_lines(self.store.meta('revenue_plan'), '2027-01-11', 300)
+        self.assertIn('全名單見收盤報告', short[2])
+
+    def test_an_open_under_the_cap_buys_at_the_open_with_the_stop_15_percent_under(self):
+        _, result = self.opened([104.0, 108.0, 101.0, 107.0, 1000])
+        bought = result['steps'][-1]['bought']
+        self.assertTrue(all(b['price'] == 104.0 and b['stop'] == 88.4 for b in bought))
+        self.assertIn('104／88.4', rb.text(result))
+        self.assertNotIn('持股停損價', rb.text(result))   # the buying day already lists every stop
+
+    def test_a_gap_past_the_cap_that_never_comes_back_is_not_bought(self):
+        _, result = self.opened([108.0, 110.0, 107.0, 109.0, 1000])
+        step = result['steps'][-1]
+        self.assertEqual(step['bought'], [])
+        self.assertEqual(len(step['refused']), rb.TOP)
+        self.assertEqual(rb.load_book(self.store).positions, {})
+        self.assertIn('跳空超過 6%', rb.text(result))
+
+    def test_the_stop_sells_and_the_name_waits_for_the_next_rebalance(self):
+        symbols, _ = self.opened([100.0, 101.0, 99.0, 100.0, 1000])
+        # Stop 85.0. Touched on the 12th: sold at the stop. Opened through it on the 13th: sold at the open.
+        held = sorted(rb.load_book(self.store).positions)
+        first, second = held[0], held[1]
+        with self.store.transaction():
+            bars = {s: [100.0, 101.0, 99.0, 100.0, 1000] for s in symbols}
+            bars[first] = [95.0, 96.0, 84.0, 86.0, 1000]
+            self.store.db.execute('INSERT INTO market_days VALUES(?,?,?)', ('2027-01-12', 'prices', json.dumps(bars)))
+            bars = dict(bars, **{first: [86.0, 87.0, 85.5, 86.0, 1000], second: [80.0, 82.0, 79.0, 81.0, 1000]})
+            self.store.db.execute('INSERT INTO market_days VALUES(?,?,?)', ('2027-01-13', 'prices', json.dumps(bars)))
+        result = rb.run(self.store, datetime(2027, 1, 13, 18, 0, tzinfo=TW))
+        stopped = {x['symbol']: x['price'] for step in result['steps'] for x in step['stopped']}
+        self.assertEqual(stopped, {first: 85.0, second: 80.0})
+        book = rb.load_book(self.store)
+        self.assertNotIn(first, book.positions)
+        self.assertEqual(len(book.positions), rb.TOP - 2)
+        self.assertEqual({c['exit_reason'] for c in book.closed}, {'stop'})
+        self.assertIn('停損賣出', rb.text(result))
+        self.assertIn('持股停損價', rb.text(result))
+
+    def test_a_low_under_the_stop_on_the_buying_day_sells_it_that_day(self):
+        _, result = self.opened([100.0, 101.0, 84.0, 90.0, 1000])
+        step = result['steps'][-1]
+        self.assertEqual(len(step['bought']), rb.TOP)
+        self.assertEqual(len(step['stopped']), rb.TOP)
+        self.assertEqual(rb.load_book(self.store).positions, {})
+
+    def test_a_split_while_held_is_not_a_fall_through_the_stop(self):
+        symbols, _ = self.opened([100.0, 101.0, 99.0, 100.0, 1000])
+        target = sorted(rb.load_book(self.store).positions)[0]
+        before = rb.load_book(self.store).positions[target]
+        with self.store.transaction():
+            bars = {s: [100.0, 101.0, 99.0, 100.0, 1000] for s in symbols}
+            bars[target] = [25.0, 25.5, 24.5, 25.0, 4000]     # 1:4
+            self.store.db.execute('INSERT INTO market_days VALUES(?,?,?)', ('2027-01-12', 'prices', json.dumps(bars)))
+        result = rb.run(self.store, datetime(2027, 1, 12, 18, 0, tzinfo=TW))
+        self.assertEqual(result['steps'][-1]['stopped'], [])
+        after = rb.load_book(self.store).positions[target]
+        self.assertEqual(after['shares'], before['shares'] * 4)
+        self.assertAlmostEqual(after['stop'], before['stop'] / 4)
+        self.assertAlmostEqual(after['entry'], before['entry'] / 4)
+
+
 class CloseMessage(unittest.TestCase):
     def test_the_close_message_carries_the_revenue_account_line_for_that_day_only(self):
         folder = Path(tempfile.mkdtemp())
@@ -163,6 +248,20 @@ class CloseMessage(unittest.TestCase):
         self.assertEqual(close_review.revenue_text('2027-01-11', folder), '營收驚喜帳戶：測試')
         self.assertIsNone(close_review.revenue_text('2027-01-12', folder))
         self.assertIn('營收驚喜帳戶', close_review.text('2027-01-11', 'A', '營收驚喜帳戶：測試'))
+
+    def test_a_review_too_long_for_one_message_sends_the_revenue_account_on_its_own(self):
+        folder = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, folder)
+        store = Store(folder / 'r.db')
+        self.addCleanup(store.close)
+        store.set_meta('trading_calendar', SCHEDULE)
+        (folder / 'paper-latest.json').write_text(json.dumps({'day': '2027-01-11', 'status': 'ok', 'text': '帳' * 1200}))
+        (folder / 'revenue-latest.json').write_text(json.dumps({'day': '2027-01-11', 'status': 'ok', 'text': '營' * 1000}))
+        out = close_review.run(store, datetime(2027, 1, 11, 18, 0, tzinfo=TW), folder=folder)
+        self.assertEqual(len(out['messages']), 2)
+        self.assertTrue(all(len(m) <= close_review.LIMIT for m in out['messages']))
+        (folder / 'revenue-latest.json').write_text(json.dumps({'day': '2027-01-11', 'status': 'ok', 'text': '營' * 100}))
+        self.assertEqual(len(close_review.run(store, datetime(2027, 1, 11, 18, 0, tzinfo=TW), folder=folder)['messages']), 1)
 
 
 if __name__ == '__main__':

@@ -26,6 +26,9 @@ def paper_text(day, folder=None):
     return body['text']
 
 
+LIMIT = 1900   # stock_radar.discord.MESSAGE_CHAR_LIMIT
+
+
 def revenue_text(day, folder=None):
     """The parallel revenue-surprise account's line for `day` (revenue_book), or None."""
     folder = folder or (Path.home() / 'kid-agent-data/stock-radar')
@@ -47,14 +50,19 @@ def text(day, account, revenue=None):
 def run(s, now, send=False, folder=None):
     day = str(last_completed_day(now, s.meta('trading_calendar')))
     account = paper_text(day, folder)
-    body = text(day, account, revenue_text(day, folder))
+    revenue = revenue_text(day, folder)
+    body = text(day, account, revenue)
+    # Discord takes one message of at most 1900 characters: the revenue account's price list goes in a
+    # message of its own when both do not fit, rather than failing the day's review.
+    bodies = [body] if len(body) <= LIMIT or not revenue else [text(day, account), revenue[:LIMIT]]
     s.set_meta('close_review', {'at': now.isoformat(), 'day': day, 'account': account is not None})
     if send:
         from .cli import _bot_token, _send_with_outbox
         from .discord import channel_for
-        result = _send_with_outbox(s, _bot_token(), body, channel=channel_for('review'), now=now, max_attempts=1)
-        return {'status': result.get('status'), 'day': day}
-    return {'status': 'built', 'day': day, 'text': body}
+        status = [_send_with_outbox(s, _bot_token(), b, channel=channel_for('review'), now=now, max_attempts=1)
+                  .get('status') for b in bodies]
+        return {'status': status[0] if len(status) == 1 else status, 'day': day}
+    return {'status': 'built', 'day': day, 'text': body, 'messages': bodies}
 
 
 def main():

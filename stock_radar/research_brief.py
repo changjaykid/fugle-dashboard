@@ -87,6 +87,10 @@ def scan_morning(s,now):
         if near:
             lines.append(f"最接近：{near[0]['name']} {near[0]['symbol']}－{near[0]['why']}")
     lines.append(f"掃描上市普通股 {t.get('universe',0)} 檔，可判斷 {t.get('judged',0)}，符合 {t.get('buy',0)}")
+    # The revenue-surprise account's rebalance morning: its buy limits, in the room the message has left.
+    from .revenue_book import morning_lines
+    room=1900-len('\n'.join(lines))-len(SITE)-2
+    if room>200:lines+=morning_lines(s.meta('revenue_plan'),str(now.date()),room)
     lines.append(SITE)
     return fit(lines)
 
