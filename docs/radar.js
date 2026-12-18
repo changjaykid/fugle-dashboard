@@ -75,9 +75,9 @@
     // Locked means there is nothing in the page to read, not merely that something is covering it:
     // the payload is dropped and everything drawn from it is blanked.
     data=null;
-    ['health','coverage','paper-head','paper-stats','paper-open','paper-closed','paper-note','paper-stamp',
+    ['agents','agents-note','health','coverage','paper-head','paper-stats','paper-open','paper-closed','paper-note','paper-stamp',
      'paper-orders','scan-picks','scan-near','scan-tally','scan-stamp'].forEach(id=>{const n=$(id);if(n)n.innerHTML='';});
-    $('paper-section').hidden=true;$('scan-section').hidden=true;
+    $('paper-section').hidden=true;$('scan-section').hidden=true;$('agents-section').hidden=true;
     $('lock').hidden=false;document.querySelector('main').hidden=true;
     const err=$('lock-error');
     if(message){err.hidden=false;err.textContent=message;}else{err.hidden=true;}
@@ -203,11 +203,60 @@
       `限價單只在當日最低真的觸及時才算成交。`;
   }
 
+
+  // --- The three agents (scoreboard.py) ------------------------------------------------------------
+  // One card each, in the order of a trading journal: what it made, how often it won, what a trade is
+  // worth on average, the deepest fall from a high, and the curve. A record that could not be read says
+  // so; it is never drawn as an agent with no trades.
+  function curveSvg(curve){
+    if(!curve||curve.length<2)return '';
+    const pts=[[null,0],...curve],w=300,h=70,ys=pts.map(p=>p[1]);
+    const lo=Math.min(0,...ys),hi=Math.max(0,...ys),span=(hi-lo)||1;
+    const x=i=>(i/(pts.length-1))*w,y=v=>h-4-((v-lo)/span)*(h-8);
+    const line=pts.map((p,i)=>`${i?'L':'M'}${x(i).toFixed(1)},${y(p[1]).toFixed(1)}`).join('');
+    const end=ys[ys.length-1];
+    return `<svg class="agent-curve" viewBox="0 0 ${w} ${h}" preserveAspectRatio="none" role="img" aria-label="累計損益曲線">`+
+      `<line x1="0" x2="${w}" y1="${y(0)}" y2="${y(0)}" class="agent-zero"/>`+
+      `<path d="${line}" class="${end>=0?'agent-line-up':'agent-line-down'}"/></svg>`;
+  }
+  function agents(){
+    const list=data.agents,box=$('agents-section');
+    if(!Array.isArray(list)||!list.length){box.hidden=true;return;}
+    box.hidden=false;
+    const num=(n,d=2)=>n==null?'—':Number(n).toLocaleString('zh-TW',{maximumFractionDigits:d});
+    const signed=(n,d=2)=>n==null?'—':`${n>0?'+':''}${num(n,d)}`;
+    const cell=(label,value,cls)=>`<div><dt>${esc(label)}</dt><dd class="${cls||''}">${value}</dd></div>`;
+    $('agents').innerHTML=list.map(a=>{
+      const head=`<div class="agent-head"><span class="agent-name">${esc(a.name)}</span><span class="tag ${a.money==='真錢'?'buy':''}">${esc(a.money)}</span></div>`;
+      if(a.status==='error')return `<article class="agent">${head}<p class="agent-note paper-down">紀錄讀取失敗：${esc(a.detail)}</p></article>`;
+      if(a.status==='not_started')return `<article class="agent">${head}<p class="agent-note">帳戶還沒有開始交易。</p></article>`;
+      const per=a.avg_r!=null?`${signed(a.avg_r)} 份`:a.avg_pct!=null?`${signed(a.avg_pct,1)}%`:'—';
+      const top=a.equity!=null
+        ? `<span class="agent-big">${money(a.equity)} 元</span><span class="${swing(a.return_pct)}">${pct(a.return_pct)}</span>`
+        : `<span class="agent-big ${swing(a.net)}">${signed(a.net)} ${esc(a.unit)}</span><span class="muted">累計已實現損益</span>`;
+      const amount=n=>a.unit==='元'?(n>0?'+':'')+money(n):signed(n);
+      const rows=(a.recent||[]).slice(0,5).map(t=>`<tr><td>${esc(t.day.slice(5))}</td><td>${esc(t.symbol)}${a.unit==='元'||!t.side?'':`・${esc(t.side)}`}</td>`+
+        `<td class="${swing(t.net)}">${amount(t.net)}</td><td>${t.r!=null?signed(t.r)+' 份':t.pct!=null?signed(t.pct,1)+'%':'—'}</td></tr>`).join('');
+      return `<article class="agent">${head}<div class="agent-top">${top}</div>`+
+        `<dl class="agent-grid">`+
+        cell('交易筆數',a.trades?`${a.trades} 筆`:'0 筆',)+
+        cell('勝率',a.win_pct==null?'—':`${num(a.win_pct,1)}%<small>勝 ${a.wins}／敗 ${a.losses}</small>`)+
+        cell('獲利因子',a.profit_factor==null?'—':num(a.profit_factor),a.profit_factor==null?'':a.profit_factor>=1?'paper-up':'paper-down')+
+        cell('平均每筆',per,swing(a.avg_r??a.avg_pct))+
+        cell('最大回撤',a.trades?`${a.unit==='元'?money(a.max_drawdown):num(a.max_drawdown)} ${esc(a.unit)}${a.max_drawdown_pct!=null?`<small>起始資金的 ${num(a.max_drawdown_pct,1)}%</small>`:''}`:'—')+
+        cell('起算日',esc(a.started_day||a.first_day||'—'))+
+        `</dl>${curveSvg(a.curve)}`+
+        (rows?`<div class="paper-scroll"><table class="paper-table"><thead><tr><th>日期</th><th>${a.unit==='元'?'股票':'商品・方向'}</th><th>損益</th><th>${a.unit==='元'?'報酬':'份'}</th></tr></thead><tbody>${rows}</tbody></table></div>`:'<p class="agent-note">還沒有已結束的交易。</p>')+
+        `</article>`;
+    }).join('');
+    $('agents-note').textContent='獲利因子＝總獲利除以總虧損，大於 1 才是賺錢。平均每筆的「份」是以每筆原本設定的最大虧損為 1 份；台股模擬帳戶沒有固定虧損額，改用每筆報酬率。外匯是券商模擬帳戶，台股兩個是模擬帳戶，只有幣安是真錢。';
+  }
+
   function draw(){
     $('last-scan').textContent=`最後掃描 ${clockText(data.generated_at)}`;
     $('market-date').textContent=`${new Date().toLocaleDateString('zh-TW',{timeZone:'Asia/Taipei'})} · 台北`;
     $('notice').hidden=true;
-    scan();paper();system();
+    agents();scan();paper();system();
   }
   // It needs the schema, a known mode, and tonight's scan -- without which there is nothing to say.
   function accept(next){
