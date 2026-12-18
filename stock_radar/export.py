@@ -8,7 +8,7 @@ account are built from public closing data. The payload is still encrypted befor
 """
 from __future__ import annotations
 
-from . import daily_scan, paper_runner
+from . import daily_scan, paper_runner, scoreboard
 from .calendar import is_trading_day
 from .domain import TW
 from .paper import Book, performance
@@ -45,7 +45,7 @@ def _health(store, now):
     return out
 
 
-def build(store, now, mode='live'):
+def build(store, now, mode='live', crypto_db=scoreboard.CRYPTO_DB, forex_db=scoreboard.FOREX_DB):
     now = now.astimezone(TW)
     return {
         'schema_version': 1,
@@ -53,6 +53,8 @@ def build(store, now, mode='live'):
         'generated_at': now.isoformat(),
         'market_date': now.date().isoformat(),
         'health': _health(store, now),
+        # The three agents' records side by side (scoreboard.py); the other agents' databases read-only.
+        'agents': scoreboard.build(store, crypto_db, forex_db),
         # The simulated account. None when it has not been started.
         'paper': _account(store),
         # Tonight's scan (swing.py): the orders it proposes and the levels they aim at.

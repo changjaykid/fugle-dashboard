@@ -36,6 +36,7 @@ from .risk import build_risk_facts
 from .runtime import single_flight_lock, LockBusyError
 from .discord import send_message
 from .export import build
+from . import scoreboard
 
 # DEMO_DB: the default SQLite path used when --db is omitted. This lives
 # INSIDE the git worktree (.gitignore'd, never committed) and exists
@@ -314,7 +315,7 @@ def cmd_export(args):
     _reject_demo_db_for_live(args.db, args.mode)
     store = Store(args.db)
     try:
-        out = build(store, datetime.now(TW), mode=args.mode)
+        out = build(store, datetime.now(TW), mode=args.mode, crypto_db=args.crypto_db, forex_db=args.forex_db)
         atomic_json(args.out, out)
         print(f"exported to {args.out} (mode={args.mode}, scan={'yes' if out['scan'] else 'none'}, "
               f"account={'yes' if out['paper'] else 'none'})")
@@ -425,6 +426,9 @@ def main(argv=None):
     p = sub.add_parser('export')
     p.add_argument('--out', type=Path, required=True)
     p.add_argument('--mode', choices=['live', 'simulation'], default='live')
+    # The other agents' records, read-only, for the scoreboard. Tests point these at nothing.
+    p.add_argument('--crypto-db', type=Path, default=scoreboard.CRYPTO_DB)
+    p.add_argument('--forex-db', type=Path, default=scoreboard.FOREX_DB)
     p.set_defaults(func=cmd_export)
 
     p = sub.add_parser('backup')

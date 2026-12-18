@@ -1,0 +1,104 @@
+import json
+import shutil
+import sqlite3
+import tempfile
+import unittest
+from pathlib import Path
+
+from stock_radar import paper, scoreboard
+from stock_radar.store import Store
+
+
+class Scoreboard(unittest.TestCase):
+    def setUp(self):
+        self.dir = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.dir)
+
+    def crypto_db(self, trades):
+        path = self.dir / 'crypto.sqlite3'
+        db = sqlite3.connect(path)
+        db.execute('CREATE TABLE execution_events (id TEXT PRIMARY KEY, kind TEXT, at_ms INTEGER, payload TEXT)')
+        for k, (at_ms, payload) in enumerate(trades):
+            db.execute('INSERT INTO execution_events VALUES (?,?,?,?)', (f'settled:{k}', 'settled', at_ms, json.dumps(payload)))
+        db.execute("INSERT INTO execution_events VALUES ('opened:x','opened',1,'{}')")
+        db.commit(); db.close()
+        return path
+
+    def forex_db(self):
+        path = self.dir / 'forex.sqlite3'
+        db = sqlite3.connect(path)
+        db.execute('CREATE TABLE immutable_events (id TEXT PRIMARY KEY, aggregate TEXT, kind TEXT, payload TEXT)')
+        db.execute('CREATE TABLE forex_demo_intents (signal_id TEXT PRIMARY KEY, digest TEXT, request TEXT, state TEXT, result TEXT)')
+        deals = [('1', 'p1', 'DEAL_ENTRY_IN', 0), ('2', 'p1', 'DEAL_ENTRY_OUT', 30.0), ('3', 'p2', 'DEAL_ENTRY_OUT', -10.0)]
+        for deal, position, entry, profit in deals:
+            db.execute('INSERT INTO immutable_events VALUES (?,?,?,?)', (
+                'forex-settlement:' + deal, position, 'forex_settlement',
+                json.dumps({'deal_id': deal, 'position_id': position, 'entry': entry, 'profit': profit,
+                            'commission': -1.0, 'swap': 0, 'time_broker': 1796000000})))
+        for sid, position, symbol, side in (('a', 'p1', 'XAUUSD.s', 'LONG'), ('b', 'p2', 'EURUSD.s', 'SHORT'),
+                                            ('c', None, 'GBPUSD.s', 'LONG')):
+            db.execute('INSERT INTO forex_demo_intents VALUES (?,?,?,?,?)', (
+                sid, 'd', json.dumps({'estimated_loss': 10.0, 'plan': {'symbol': symbol, 'side': side,
+                                                                        'playbook_id': 'PB_EMA_CROSS_V1'}}),
+                'CLOSED', json.dumps({'position_id': position}) if position else None))
+        db.commit(); db.close()
+        return path
+
+    def test_crypto_reads_every_settled_trade_with_its_r_and_chinese_name(self):
+        path = self.crypto_db([
+            (1795171215140, {'symbol': 'ETHUSDT', 'entry': 1745.48, 'stop': 1759.45, 'quantity': 0.062, 'net_pnl': -1.0044}),
+            (1795209916805, {'symbol': 'SOLUSDT', 'entry': 71.0, 'stop': 69.0, 'quantity': 1.0, 'net_pnl': 5.0, 'strategy': 'daily_breakout'}),
+            (1795209916806, {'symbol': 'BTCUSDT', 'entry': 1, 'stop': 1, 'quantity': 1, 'net_pnl': None}),
+        ])
+        trades = scoreboard.crypto_trades(path)
+        self.assertEqual([(t['symbol'], t['side'], t['r']) for t in trades], [('以太幣', '空', -1.16), ('索拉納', '多', 2.5)])
+        self.assertEqual(trades[1]['kind'], '日線突破')
+        s = scoreboard.summarise(trades)
+        self.assertEqual((s['trades'], s['wins'], s['losses'], s['win_pct']), (2, 1, 1, 50.0))
+        self.assertEqual(s['profit_factor'], round(5.0 / 1.0044, 2))
+        self.assertEqual(s['avg_r'], 0.67)
+        self.assertEqual(s['max_drawdown'], 1.0)
+        self.assertEqual(s['recent'][0]['symbol'], '索拉納')
+
+    def test_forex_counts_closed_agent_orders_with_commission(self):
+        trades = scoreboard.forex_trades(self.forex_db())
+        self.assertEqual([(t['symbol'], t['side'], t['net'], t['r'], t['kind']) for t in trades],
+                         [('黃金', '多', 29.0, 2.9, '均線交叉'), ('歐元', '空', -11.0, -1.1, '均線交叉')])
+
+    def test_the_other_agents_databases_are_never_written(self):
+        path = self.crypto_db([])
+        before = path.stat().st_mtime_ns, path.read_bytes()
+        scoreboard.crypto_trades(path)
+        self.assertEqual((path.stat().st_mtime_ns, path.read_bytes()), before)
+        with self.assertRaises(sqlite3.OperationalError):
+            scoreboard._read_only(path).execute('CREATE TABLE x (y)')
+
+    def test_a_missing_record_is_said_not_shown_as_no_trades(self):
+        store = Store(self.dir / 'p.db')
+        self.addCleanup(store.close)
+        rows = {a['key']: a for a in scoreboard.build(store, self.dir / 'none.sqlite3', self.forex_db())}
+        self.assertEqual(rows['crypto']['status'], 'error')
+        self.assertEqual(rows['crypto']['detail'], '找不到這個交易助理的紀錄檔')
+        self.assertEqual(rows['forex']['trades'], 2)
+        self.assertEqual(rows['swing']['status'], 'not_started')
+        self.assertEqual(rows['revenue']['status'], 'not_started')
+
+    def test_a_paper_account_reports_equity_and_return_per_trade(self):
+        store = Store(self.dir / 'p.db')
+        self.addCleanup(store.close)
+        book = paper.Book(100000, started_day='2026-11-02')
+        book.buy('2330', '台積電', 'stock', 100, 500, '2026-11-02', '2026-11-02T13:30:00+08:00', plan={'stop': 450})
+        book.sell('2330', 550, '2026-11-10', '2026-11-10T13:30:00+08:00', 'target')
+        book.save(store)
+        store.set_meta('paper_runner', {'last_day': '2026-11-10'})
+        swing = {a['key']: a for a in scoreboard.build(store, self.dir / 'x', self.dir / 'y')}['swing']
+        self.assertEqual((swing['status'], swing['trades'], swing['wins']), ('ok', 1, 1))
+        self.assertGreater(swing['avg_pct'], 9)
+        self.assertEqual(swing['recent'][0]['symbol'], '台積電 2330')
+        self.assertEqual(swing['recent'][0]['kind'], '獲利出場')
+        self.assertGreater(swing['equity'], 100000)
+        self.assertEqual(swing['curve'], [['2026-11-10', swing['net']]])
+
+
+if __name__ == '__main__':
+    unittest.main()

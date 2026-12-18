@@ -179,12 +179,13 @@ class TestExport(CliTestBase):
 
     def export(self, mode='simulation'):
         out_path = Path(self.tmpdir) / 'radar.json'
-        self.run_cli('export', '--out', str(out_path), '--mode', mode)
+        self.run_cli('export', '--out', str(out_path), '--mode', mode,
+                     '--crypto-db', str(Path(self.tmpdir) / 'none'), '--forex-db', str(Path(self.tmpdir) / 'none'))
         return json.loads(out_path.read_text())
 
     def test_an_empty_database_exports_no_scan_and_says_the_data_is_missing(self):
         data = self.export()
-        self.assertEqual(set(data), {'schema_version', 'mode', 'generated_at', 'market_date', 'health', 'paper', 'scan'})
+        self.assertEqual(set(data), {'schema_version', 'mode', 'generated_at', 'market_date', 'health', 'agents', 'paper', 'scan'})
         self.assertIsNone(data['scan']);self.assertIsNone(data['paper'])
         health = {h['name']: h['status'] for h in data['health']}
         self.assertEqual(health, {'交易日曆': 'blocked', '公開收盤': 'blocked'})
@@ -255,7 +256,7 @@ class TestDemoDbGuard(unittest.TestCase):
         tmpdir = tempfile.mkdtemp(prefix='radar-demodb-live-test-')
         try:
             out_path = Path(tmpdir) / 'radar.json'
-            cli.main(['--db', str(Path(tmpdir) / 'prod.db'), 'export', '--out', str(out_path), '--mode', 'live'])
+            cli.main(['--db', str(Path(tmpdir) / 'prod.db'), 'export', '--out', str(out_path), '--mode', 'live', '--crypto-db', str(Path(tmpdir) / 'none'), '--forex-db', str(Path(tmpdir) / 'none')])
             self.assertEqual(json.loads(out_path.read_text())['mode'], 'live')
         finally:
             shutil.rmtree(tmpdir, ignore_errors=True)
@@ -267,7 +268,7 @@ class TestDemoDbGuard(unittest.TestCase):
             db_path = Path(tmpdir) / 'not_actually_demo.db'
             # simulate calling with the demo db path itself in simulation mode
             with mock.patch('stock_radar.cli.DEMO_DB', db_path):
-                cli.main(['--db', str(db_path), 'export', '--out', str(out_path), '--mode', 'simulation'])
+                cli.main(['--db', str(db_path), 'export', '--out', str(out_path), '--mode', 'simulation', '--crypto-db', str(Path(tmpdir) / 'none'), '--forex-db', str(Path(tmpdir) / 'none')])
             self.assertTrue(out_path.exists())
         finally:
             shutil.rmtree(tmpdir, ignore_errors=True)
