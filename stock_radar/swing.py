@@ -15,10 +15,10 @@ The rule, in the order it is applied:
              ordinary share at or above the minimum price, each counting the same -- is under its own
              20-day average (swing-v2, 2026-11-11). In 2026-10 the large names held 0050 up while the
              rest fell 13.5%; the rule bought into it and had the worst month of its four years.
-  Trend      above the 60-day average, the 20-day above the 60-day, and a 60-day return better than the
-             equal-weight liquid market's.
-  Pullback   3-10% under its 20-day high, within 3% of the 20-day average, on volume no heavier than its
-             own median: a rest inside a trend, not a break of it.
+  Trend      above the 60-day average, the 20-day above the 60-day, and a 60-day return more than eight
+             points above the equal-weight liquid market's (swing-v3, 2026-12-24).
+  Pullback   3-10% under its 20-day high, within 3% of the 20-day average, on no more than 0.8 of its
+             own median volume (swing-v3): a rest inside a trend, not a break of it.
   Money      foreign plus investment-trust net buying over the last five sessions, ranked by that buying
              as a share of what traded. On its own this measured as noise; as a condition on a pullback
              it was the difference between this rule and the plain pullback.
@@ -55,6 +55,13 @@ sessions, 865 trades; 2023 +2.44, 2024 +0.17, 2025 +3.79, 2026 +3.57. Without it
 positions): 149,000 against 133,005, worst drawdown 13.1% against 17.4%. It was picked from ten conditions
 after 2026-10 had happened, and it did not avoid that month: 19 of its 41 trades remain, still losing.
 
+swing-v3 (2026-12-24, the user's decision, kidaiagent tools/stock_replay/strength_volume.py): the two tighter numbers
+above. This file replayed 2022-08 .. 2026-12-15: +3.27% a trade, 64.8% won, 17.2 sessions, 548 trades; 2023 +4.94,
+2024 -0.31, 2025 +3.82, 2026 +8.20; swing-v2 over the same days: +2.20%, 62%, 863 trades. Its neighbours (6 to 15
+points, 0.7 to 0.9 of the volume) all beat swing-v2 per trade. The numbers were chosen with every year in view, so
+there is no year they were not chosen on, and 2024 did not improve. Strength carrying on is documented for Taiwan
+(Hao, Chu, Ho & Ko 2016, the 52-week high).
+
 Every function here takes plain lists so the nightly scan, the account and the replay share one
 arithmetic.
 """
@@ -62,7 +69,7 @@ import statistics
 
 from . import costs
 
-VERSION = 'swing-v2'
+VERSION = 'swing-v3'
 
 SETTINGS = {
     'min_dollar_volume': 20_000_000,
@@ -74,7 +81,8 @@ SETTINGS = {
     'pullback_min': 0.03,
     'pullback_max': 0.10,
     'near_average': 0.03,
-    'max_relative_volume': 1.0,
+    'min_excess_return': 0.08,   # 60-day return above the liquid market's by more than this
+    'max_relative_volume': 0.8,
     'flow_days': 5,
     'band_days': 20,
     'band_width': 2.0,
@@ -212,8 +220,9 @@ def judge(f, market_return_60, risk=None, settings=None):
         return False, '處置、異常交易或重大事件待確認', 4
     if not (f['close'] > f['ma60'] and f['ma20'] > f['ma60']):
         return False, '不在上升趨勢（季線之下或月線未在季線之上）', 5
-    if market_return_60 is not None and f['return_60'] <= market_return_60:
-        return False, f"60 日漲幅 {f['return_60']:.1%} 未強於大盤 {market_return_60:.1%}", 6
+    if market_return_60 is not None and f['return_60'] - market_return_60 <= s['min_excess_return']:
+        return False, (f"60 日漲幅 {f['return_60']:.1%}，沒有贏過大盤（{market_return_60:.1%}）"
+                       f"{s['min_excess_return'] * 100:g} 個百分點以上"), 6
     depth = (f['high_20'] - f['close']) / f['high_20'] if f['high_20'] else None
     if depth is None or not (s['pullback_min'] <= depth <= s['pullback_max']):
         return False, f"距 20 日高點 {depth or 0:.1%}，不在 {s['pullback_min']:.0%}～{s['pullback_max']:.0%} 的回檔區", 7

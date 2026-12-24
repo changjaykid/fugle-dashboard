@@ -8,16 +8,18 @@ account can hold as many names as it can sensibly follow, so the limit is the sl
 from . import costs
 
 SETTINGS = {
-    # Twenty slots at equal weight: 5% of equity each. The scan proposes up to ten a day and each order
-    # rests five sessions, so the account is rarely short of candidates and never one name heavy.
-    'max_positions': 20,
+    # Ten slots at equal weight: 10% of equity each (swing-v3, 2026-12-24; twenty before). The stricter rule
+    # finds fewer names, and in twenty slots half the cash would have sat idle: as an account
+    # of NT$100,000 from 2022-08, 216,879 in ten slots against 165,798 in twenty, with a worst drawdown of
+    # 15.8% against 12.3% and a worst month of -6.5% against -4.1%. swing-v2 in twenty made 168,391.
+    'max_positions': 10,
     # The ceiling a single name may reach including gains, so one winner cannot become the account.
     'max_position_fraction': 0.30,
     # Equal weight is cut down if it would risk more than this between entry and stop. At the 10% stop
-    # a 5% position risks 0.5%, so this binds only if the slot count is lowered a long way.
+    # a 10% position risks 1%, so this binds only under seven slots.
     'max_risk_fraction': 0.015,
     # The most a position may pay to get in and out again, as a fraction of its value. The rule's
-    # measured average is +1.88% a trade after a 0.585% round trip; an order that costs more than 1%
+    # measured average is +3.27% a trade after a 0.585% round trip; an order that costs more than 1%
     # is giving away half the edge to the fee floor.
     'max_cost_rate': 0.01,
     # The user's first real deposit is NT$100,000, so the simulation runs that size.

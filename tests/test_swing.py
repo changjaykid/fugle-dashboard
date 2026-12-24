@@ -63,6 +63,20 @@ class RuleTests(unittest.TestCase):
         self.assertAlmostEqual(p['reward_risk'], round((p['target'] - p['limit']) / (p['limit'] - p['stop']), 2))
         self.assertGreater(p['target'], f['close'])
 
+    def test_it_must_beat_the_market_by_more_than_eight_points(self):
+        f = swing.features(trend(pullback=4), [[50, 10]] * 130)
+        self.assertTrue(swing.judge(f, f['return_60'] - 0.081)[0])
+        ok, why, reached = swing.judge(f, f['return_60'] - 0.079)
+        self.assertEqual((ok, reached), (False, 6))
+        self.assertIn('8 個百分點以上', why)
+
+    def test_the_pullback_must_be_on_no_more_than_four_fifths_of_its_usual_volume(self):
+        f = swing.features(trend(pullback=4), [[50, 10]] * 130)
+        self.assertTrue(swing.judge({**f, 'relative_volume': 0.8}, 0.0)[0])
+        ok, why, _ = swing.judge({**f, 'relative_volume': 0.81}, 0.0)
+        self.assertFalse(ok)
+        self.assertIn('賣壓未縮', why)
+
     def test_selling_by_the_institutions_rules_it_out(self):
         bars = trend(pullback=4)
         ok, why, _ = swing.judge(swing.features(bars, [[-50, -10]] * len(bars)), 0.0)
@@ -107,13 +121,13 @@ class RuleTests(unittest.TestCase):
         # Six names still rising beside the one resting: the market as a whole is above its average.
         rising = {str(2000 + n): trend(step=0.1) for n in range(6)}
         names = {'2330': {'name': '台積電'}, '1101': {'name': '台泥'}, **{s: {'name': s} for s in rising}}
-        weak = swing.scan(market(days, {'2330': trend(pullback=4), '1101': flat, **rising}, index_up=False),
+        weak = swing.scan(market(days, {'2330': trend(step=0.8, pullback=4), '1101': flat, **rising}, index_up=False),
                           [(d, {'2330': [50, 10]}) for d in days], names)
         self.assertFalse(weak['market_open'])
         self.assertEqual(weak['market_why'], '0050 在 120 日線之下')
         self.assertEqual(weak['candidates'], [])
         self.assertEqual([c['symbol'] for c in weak['held_back']], ['2330'])
-        strong = swing.scan(market(days, {'2330': trend(pullback=4), '1101': flat, **rising}),
+        strong = swing.scan(market(days, {'2330': trend(step=0.8, pullback=4), '1101': flat, **rising}),
                             [(d, {'2330': [50, 10]}) for d in days], names)
         self.assertTrue(strong['market_open'])
         self.assertIsNone(strong['market_why'])

@@ -56,7 +56,7 @@ class ProfileTests(unittest.TestCase):
         row = daily_scan.annotate(self.store, self.store.meta('daily_scan'))['candidates'][0]
         self.assertEqual((row['business'], row['revenue_yoy_pct'], row['eps'], row['pe'], row['dividend_yield']),
                          ('積體電路', 23.35, 15.86, 28.21, 3.21))
-        self.assertEqual((row['suggested_shares'], row['suggested_amount']), (7, 4914))
+        self.assertEqual((row['suggested_shares'], row['suggested_amount']), (14, 9828))
 
 
 if __name__ == '__main__':

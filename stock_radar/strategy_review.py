@@ -38,14 +38,14 @@ ATTEMPTS = 2
 # orders: on the journal alone the review would have said nothing for months while twenty-two closed
 # trades, twenty of them stops, sat in the account (user's decision 2026-11-16).
 ENOUGH_JOURNAL, ENOUGH_ACCOUNT = 30, 20
-TUNABLE = ('pullback_min', 'pullback_max', 'near_average', 'max_relative_volume', 'order_days',
+TUNABLE = ('pullback_min', 'pullback_max', 'near_average', 'min_excess_return', 'max_relative_volume', 'order_days',
            'stop_fraction', 'give_back', 'max_holding_days', 'picks', 'max_positions')
 # What the rule was chosen on (STOCK_FLOW_REVIEW.md section 12, tools/swing_replay.py).
-# swing-v2 (2026-11-11): replayed to 2026-11-09, so the fall of 2026-10 is inside the figures. The random
+# swing-v3 (2026-12-24): replayed to 2026-12-15, so the fall of 2026-10 is inside the figures. The random
 # entries were measured under swing-v1's market condition and are kept as the yardstick they were.
-MEASURED = {'回測期間': '2022-08 ~ 2026-11', '回測每筆平均淨報酬百分比': 2.28, '回測勝率百分比': 62.4,
-            '回測平均持有交易日': 18.2, '回測筆數': 865, '隨機進場同樣出場每筆平均百分比': 0.11,
-            '回測各年每筆平均百分比': {'2023': 2.44, '2024': 0.17, '2025': 3.79, '2026': 3.57}}
+MEASURED = {'回測期間': '2022-08 ~ 2026-12', '回測每筆平均淨報酬百分比': 3.27, '回測勝率百分比': 64.8,
+            '回測平均持有交易日': 17.2, '回測筆數': 548, '隨機進場同樣出場每筆平均百分比': 0.11,
+            '回測各年每筆平均百分比': {'2023': 4.94, '2024': -0.31, '2025': 3.82, '2026': 8.20}}
 
 SCHEMA = {'type': 'object', 'additionalProperties': False,
           'required': ['summary', 'proposals', 'evidence_gaps'],

@@ -80,11 +80,11 @@ class SizingTests(unittest.TestCase):
         none, why = strategy.size_for(100000, 150, 100, 92)
         self.assertEqual(none, 0)
         self.assertIn('來回成本', why)
-        # What keeps positions meaningful is max_positions, not the fee: equal weight over twenty slots
-        # is NT$5,000 of a NT$100,000 account, and the fee stopped being the reason to hold fewer.
-        twenty, why = strategy.size_for(100000, 100000, 50, 46, {'max_positions': 20})
+        # What keeps positions meaningful is max_positions, not the fee: equal weight over ten slots
+        # is NT$10,000 of a NT$100,000 account, and the fee stopped being the reason to hold fewer.
+        ten, why = strategy.size_for(100000, 100000, 50, 45)
         self.assertIsNone(why)
-        self.assertLessEqual(twenty * 50, 100000 / 20 + 1)
+        self.assertEqual(ten * 50, 100000 / strategy.SETTINGS['max_positions'])
 
 
 class BookTests(unittest.TestCase):

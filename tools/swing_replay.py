@@ -3,16 +3,38 @@
 Every signal day is scanned with `swing.scan` on the history up to that close and each pick is followed
 with `swing.follow` -- the journal's arithmetic. One trade per (day, symbol), the way the study counted, so
 the two can be compared: if this does not reproduce the study's figure, the production code is not the
-rule that was measured. On 2026-10-13, before prices were put on the tick grid, it gave +1.85% a trade,
-61.6% won, 18.6 sessions against the study's +1.88%, 61.6%, 18.6; with ticks, +2.00%, 62.3%, 18.7
-(2022-08-04 .. 2026-07-07, 1,283 trades, about six minutes). swing-v2, --end 2026-11-09: +2.28%, 62.4%,
-18.2, 865 trades.
+rule that was measured. swing-v1 to 2026-07-07: +2.00% a trade, 62.3% won, 18.7 sessions, 1,283 trades.
+swing-v2, --end 2026-11-09: +2.28%, 62.4%, 18.2, 865 trades. swing-v3: --end 2026-12-15: +3.27%,
+64.8%, 17.2, 548 trades.
+The days are split over eight processes: about two minutes.
 """
 import argparse, json, statistics, sys, time
+from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from stock_radar import market, swing
 from stock_radar.store import Store
+
+PARTS = 8
+
+
+def part(job):
+    number, db, start, end = job
+    store = Store(db)
+    prices = market.split_adjust(market.load(store, 'prices'))
+    flows = market.load(store, 'flows')
+    insts = {i['symbol']: i for i in store.instruments() if i['kind'] == 'stock'}
+    signal_days = [k for k, (day, _) in enumerate(prices) if start <= day <= end and k >= 130]
+    trades = []
+    for k in signal_days[len(signal_days) * number // PARTS:len(signal_days) * (number + 1) // PARTS]:
+        lo = k - 125
+        for c in swing.scan(prices[lo:k + 1], flows[max(0, lo - 1):k + 1], insts)['candidates']:
+            r = swing.follow(prices, k, c['symbol'], c['limit'])
+            if r['status'] == 'closed':
+                trades.append({'day': prices[k][0], 'symbol': c['symbol'], 'net': r['net_pct'] / 100,
+                               'held': r['held'], 'how': r['how']})
+    return trades
+
 
 def main():
     p = argparse.ArgumentParser()
@@ -20,23 +42,9 @@ def main():
     p.add_argument('--start', default='2022-08-04')
     p.add_argument('--end', default='2026-07-07')
     a = p.parse_args()
-    store = Store(a.db)
-    prices = market.split_adjust(market.load(store, 'prices'))
-    flows = market.load(store, 'flows')
-    insts = {i['symbol']: i for i in store.instruments() if i['kind'] == 'stock'}
-    s = swing.SETTINGS
-    days = [d for d, _ in prices]
-    trades, began = [], time.time()
-    for k, day in enumerate(days):
-        if day < a.start or day > a.end or k < 130:
-            continue
-        lo = k - 125
-        result = swing.scan(prices[lo:k + 1], flows[max(0, lo - 1):k + 1], insts, settings=s)
-        for c in result['candidates']:
-            r = swing.follow(prices, k, c['symbol'], c['limit'], s)
-            if r['status'] == 'closed':
-                trades.append({'day': day, 'symbol': c['symbol'], 'net': r['net_pct'] / 100,
-                               'held': r['held'], 'how': r['how']})
+    began = time.time()
+    with ProcessPoolExecutor(PARTS) as pool:
+        trades = [t for got in pool.map(part, [(n, a.db, a.start, a.end) for n in range(PARTS)]) for t in got]
     returns = [t['net'] for t in trades]
     by_year = {}
     for t in trades:
