@@ -27,12 +27,12 @@ class IntradayTests(unittest.TestCase):
     def test_a_reached_limit_is_reported_once_a_day(self):
         out=intraday.run(self.s,NOW,fetch=self.quote(**{'3706':78.5,'2330':1010}))
         self.assertEqual(out['status'],'built')
-        self.assertIn('神達 3706｜掛單價到了（現價 78.5，掛單 79）',out['text'])
+        self.assertIn('神達 3706 掛單價到了（現價 78.5，掛單 79）',out['text'])
         self.assertEqual(intraday.run(self.s,NOW+timedelta(hours=1),fetch=self.quote(**{'3706':78}))['status'],'quiet')
 
     def test_a_stop_breaking_is_reported(self):
         out=intraday.run(self.s,NOW,fetch=self.quote(**{'3706':85,'2330':890}))
-        self.assertIn('台積電 2330｜跌破停損（現價 890，停損 900）',out['text'])
+        self.assertIn('台積電 2330 跌破停損（現價 890，停損 900）',out['text'])
 
     def test_prices_above_every_level_say_nothing(self):
         self.assertEqual(intraday.run(self.s,NOW,fetch=self.quote(**{'3706':85,'2330':1010}))['status'],'quiet')

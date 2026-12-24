@@ -45,10 +45,9 @@ def new_events(s,events,now):
     return events
 
 def text(events,now):
-    lines=[f"台股盤中更新 {now:%m/%d %H:%M}",'']
+    lines=[f"【股票 模擬】盤中 {now:%H:%M}"]
     for e in sorted(events,key=lambda e:e['kind'],reverse=True):
-        lines.append(f"{e['name']} {e['symbol']}｜{LABELS[e['kind']]}（現價 {e['price']:g}，{'掛單' if e['kind']=='reached_entry' else '停損'} {e['level']:g}）")
-    lines.append('今天只會有這一則盤中提醒。這是事實提醒，不是新的價位；是否下單由你決定。')
+        lines.append(f"・{e['name']} {e['symbol']} {LABELS[e['kind']]}（現價 {e['price']:g}，{'掛單' if e['kind']=='reached_entry' else '停損'} {e['level']:g}）")
     return '\n'.join(lines)
 
 def run(s,now,send=False,fetch=None):

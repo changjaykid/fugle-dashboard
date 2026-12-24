@@ -31,6 +31,9 @@ from .domain import TW
 from .store import Store
 from . import calendar, market, paper, strategy, swing
 
+# 'trail' is how the rule before the swing rules named its trailing exit; its trades are still in the book.
+EXITS = {'stop': '停損', 'target': '移動停利', 'trail': '移動停利', 'time': '時間到'}
+
 
 def trading_days_between(start, end, schedule):
     """Sessions from `start` (exclusive) to `end` (inclusive). The live account outlives the price cache."""
@@ -232,46 +235,35 @@ def session(store, now, settings=None, source='live'):
     return out
 
 
-def text(result, store=None):
-    """Answer first: what the account is worth, then what it did today. Nothing else."""
+def text(result):
+    """What the account is worth, then what it did today; the usual state of everything else is not said."""
     if result['status'] != 'ok':
-        reason = {'already_done': '今天已經結算過', 'no_bars': '今天的收盤 K 線尚未入庫，帳戶不動'}
-        return f"模擬帳戶 {result['day']}：{reason.get(result['status'], result['status'])}"
+        reason = {'already_done': '今天已經結算過', 'no_bars': '今天的收盤行情還沒進來，帳戶不動'}
+        return f"波段帳戶：{reason.get(result['status'], '結算沒有完成')}"
     p = result['performance']
-    caught = result.get('caught_up') or []
-    lines = [f"模擬帳戶 {result['day']}（起始 {p['starting_cash']:,.0f} 元）"
-             + (f"｜補跑 {len(caught) + 1} 個交易日：{'、'.join(result['days'])}" if caught else ''),
-             f"淨值 {p['net_equity']:,.0f} 元（{p['total_return_pct']:+.2f}%，已扣手續費與證交稅）"]
-    bench = result.get('benchmark')
-    if bench:
-        gap = p['total_return_pct'] - bench['equal_weight_pct']
-        lines.append(f"同期大盤同樣條件：全市場等權 {bench['equal_weight_pct']:+.2f}%"
-                     f"（{bench['symbols']} 檔）→ 超額 {gap:+.2f} 個百分點")
+    lines = [f"波段帳戶 {p['net_equity']:,.0f} 元（累計 {p['total_return_pct']:+.1f}%）"]
     for x in result['sold']:
-        lines.append(f"賣出 {x['name']} {x['symbol']}｜{x['shares']} 股 @ {x['price']:g}"
-                     f"｜{x['profit']:+,.0f} 元（{x['return_pct']:+.2f}%）"
-                     f"｜持有 {x['held_days']} 日｜{x['why']}")
+        lines.append(f"・賣出 {x['name']} {x['symbol']} {x['price']:g}，{x['profit']:+,.0f} 元（{x['return_pct']:+.1f}%），"
+                     f"{EXITS.get(x['reason'], x['why'])}")
     for x in result['bought']:
-        kind = '整股' if x['order_type'] == 'lot' else '零股'
-        lines.append(f"買進 {x['name']} {x['symbol']}｜{x['shares']} 股（{kind}）@ {x['price']:g}"
-                     f"｜{x['value']:,.0f} 元｜停損 {x['stop']:g}，目標先看布林上緣 {x['target']:g}")
-    if not result['sold'] and not result['bought']:
-        lines.append('今天沒有成交。')
-    if p['closed_trades']:
-        lines.append(f"累計已結 {p['closed_trades']} 筆，勝 {p['wins']} 敗 {p['losses']}"
-                     f"（勝率 {p['win_rate_pct']:.0f}%），已付手續費與稅 {p['fees_and_tax']:,.0f} 元")
-    lines.append(f"現金 {p['cash']:,.0f}｜未交割 {p['unsettled']:,.0f}｜持倉 {p['open_positions']} 檔"
-                 f"，市值 {p['holdings_value']:,.0f}")
+        lines.append(f"・買進 {x['name']} {x['symbol']} {x['shares']} 股，{x['price']:g}，停損 {x['stop']:g}")
     if result['queued']:
-        lines.append('掛單中：' + '、'.join(f"{q['name']} {q['limit']:g}" for q in result['queued'][:8]))
+        names = [f"{q['name']} {q['limit']:g}" for q in result['queued']]
+        lines.append(f'掛單 {len(names)} 筆：' + '、'.join(names[:8]) + ('…' if len(names) > 8 else ''))
+    if p['open_positions']:
+        lines.append(f"持股 {p['open_positions']} 檔")
+    elif not result['sold'] and not result['bought'] and not result['queued']:
+        lines.append('今天沒有買賣，也沒有持股')
+    if result.get('caught_up'):
+        lines.append(f"（補算了 {len(result['caught_up']) + 1} 個交易日）")
     for x in result.get('restated') or []:
-        lines.append(f"{x['name']} {x['day']} 股票分割／減資：持股與停損價已換算成新股數（不是虧損）")
+        lines.append(f"{x['name']} 股票分割或減資，股數與停損已換算，不是虧損")
     if result.get('retired_orders'):
-        lines.append('換規則，取消舊規則留下的掛單：' + '、'.join(result['retired_orders']))
+        lines.append('換規則，取消舊掛單：' + '、'.join(result['retired_orders']))
     if result['stale_marks']:
-        lines.append('無當日行情、沿用前一標價：' + '、'.join(result['stale_marks']))
+        lines.append('⚠️ 沒有當日行情，沿用前一天價格：' + '、'.join(result['stale_marks']))
     if result.get('behind'):
-        lines.append(f"注意：{result['behind']} 的收盤 K 線尚未入庫，帳戶只推進到 {result['day']}。")
+        lines.append(f"⚠️ {result['behind']} 的收盤行情還沒進來，先算到 {result['day']}")
     return '\n'.join(lines)
 
 
@@ -286,7 +278,7 @@ def main(argv=None):
     try:
         now = datetime.now(TW)
         result = session(s, now)
-        body = text(result, s)
+        body = text(result)
         if a.out:
             from .store import atomic_json
             atomic_json(a.out, {'generated_at': now.isoformat(), 'day': result['day'],

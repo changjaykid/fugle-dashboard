@@ -188,30 +188,13 @@ def call(request, timeout=120):
     return json.loads(result.stdout.strip().splitlines()[-1])
 
 
-def text(payload, data):
-    excess, bench = data.get('超額百分點'), data.get('同期全市場等權百分比')
-    # A new account has no benchmark yet: the price cache may not reach back to its start day. Say so
-    # rather than formatting None, and never imply an excess that was not computed.
-    head = f"模擬帳戶 {data['目前淨值']:,.0f} 元（{data['總報酬百分比']:+.2f}%）"
-    head += (f"，同期全市場等權 {bench:+.2f}%" if bench is not None else '，同期大盤基準尚無法計算')
-    if excess is not None:
-        head += f"，超額 {excess:+.2f} 個百分點"
-    lines = [f"台股規則週檢討 {datetime.now(TW):%m/%d}", head, '', payload['summary']]
-    if payload['proposals']:
-        lines.append('')
-        lines.append('建議，未套用（要改要我動程式）：')
-        for p in payload['proposals']:
-            lines.append(f"・{p['setting']} {p['from_value']} → {p['to_value']}")
-            lines.append(f"  因為：{p['why'][:120]}")
-            lines.append(f"  若{p['what_would_disprove_it'][:80]}，就是錯的")
-    else:
-        lines.append('')
-        lines.append('本週沒有提出設定修改建議。')
-    if payload['evidence_gaps']:
-        lines.append('')
-        lines.append('缺少的證據：' + '；'.join(payload['evidence_gaps']))
-    lines.append('')
-    lines.append('規則由這份檢討討論、由人修改；模型不能寫設定。')
+def text(payload):
+    """The week's proposals, or None: a review with nothing to change stays in the archive."""
+    if not payload['proposals']:
+        return None
+    lines = ['【股票 模擬】規則建議（不會自動套用）']
+    for p in payload['proposals']:
+        lines.append(f"・{p['setting']}從「{p['from_value']}」改成「{p['to_value']}」，{p['why'][:120]}")
     return '\n'.join(lines)
 
 
@@ -242,43 +225,18 @@ def review(store, now, caller=call, weeks=1):
               'estimated_cost_usd': usage.get('estimated_cost_usd')}
     history = (store.meta('strategy_proposals') or {}).get('reviews') or []
     store.set_meta('strategy_proposals', {'reviews': (history + [record])[-26:]})
-    return {'status': 'ok', 'text': text(payload, data), 'proposals': payload['proposals'],
+    return {'status': 'ok', 'text': text(payload), 'proposals': payload['proposals'],
             'cost_usd': usage.get('estimated_cost_usd')}
 
 
-# What the channel hears when there is no review this week, by reason. The
-# reasons review() returns are already plain Chinese; these say what each one
-# means for the reader, which is the part a bare reason leaves out.
-DECLINED = {
-    'too_early': '還沒有足夠的資料可以判斷規則好不好，這不是「規則沒問題」。',
-    'no_account': '模擬帳戶還沒開始，沒有可以檢討的交易。',
-    'attempts_exhausted': '本週的檢討次數已用完，下週會再試。',
-}
+# Weeks on which there was rightly nothing to review; anything else is a review that broke.
+NOTHING_TO_REVIEW = {'too_early', 'no_account', 'attempts_exhausted'}
 
 
 def declined_text(out):
-    """The message for a week with no review, so the absence is said.
-
-    It was not. review() declining -- too early, no account, attempts used, or
-    the model call failing -- printed its reason to stdout and returned 0, and
-    the scheduler surfaces output only from a command that fails. So the reason
-    went nowhere. The first Saturday this ran after the lock collision was
-    fixed, it declined with 40 evaluated observations against a floor of 50:
-    the right decision, and the channel heard nothing at all, which reads
-    exactly like a review that ran and found nothing to change.
-
-    A model failure says so by name, because "the model was not reachable" and
-    "there was nothing to review" call for different things from the reader.
-    """
-    status = out.get('status') or 'failed'
-    reason = out.get('reason') or status
-    lines = ['【台股每週策略檢討】本週沒有檢討', '原因：' + str(reason)]
-    meaning = DECLINED.get(status)
-    if meaning:
-        lines.append(meaning)
-    elif status != 'ok':
-        lines.append('模型檢討沒有完成（%s），本週的數據仍照常記錄。' % status)
-    return '\n'.join(lines)
+    """What the channel hears of a week with no review: only that one failed. 'Not enough trades yet' was
+    said every Saturday and asks nothing of the reader; the log keeps it."""
+    return None if out.get('status') in NOTHING_TO_REVIEW else '【股票 模擬】⚠️ 這週的規則檢討沒跑成功，下週再試'
 
 
 def main(argv=None):
@@ -295,23 +253,14 @@ def main(argv=None):
             print(json.dumps(evidence(s, now), ensure_ascii=False, indent=1))
             return
         out = review(s, now)
-        if out['status'] != 'ok':
+        said = out['text'] if out['status'] == 'ok' else declined_text(out)
+        if said is None or not a.send:
             print(json.dumps(out, ensure_ascii=False))
-            if a.send:
-                from .cli import _bot_token, _send_with_outbox
-                from .discord import channel_for
-                print(json.dumps(_send_with_outbox(s, _bot_token(), declined_text(out),
-                                                   channel=channel_for('review'), now=now,
-                                                   max_attempts=1), ensure_ascii=False))
             return
-        if a.send:
-            from .cli import _bot_token, _send_with_outbox
-            from .discord import channel_for
-            print(json.dumps(_send_with_outbox(s, _bot_token(), out['text'],
-                                               channel=channel_for('review'), now=now,
-                                               max_attempts=1), ensure_ascii=False))
-        else:
-            print(out['text'])
+        from .cli import _bot_token, _send_with_outbox
+        from .discord import channel_for
+        print(json.dumps(_send_with_outbox(s, _bot_token(), said, channel=channel_for('review'), now=now,
+                                           max_attempts=1), ensure_ascii=False))
     finally:
         s.close()
 

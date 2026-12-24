@@ -24,27 +24,23 @@ class WeekendTests(unittest.TestCase):
 
     def tearDown(self):self.s.close();self.dir.cleanup()
 
-    def test_the_weekly_report_is_the_account_and_the_rule_record(self):
-        text=weekend.build('weekly',NOW,self.s)
-        self.assertIn('模擬帳戶淨值',text)
-        self.assertIn('買 緯創 3231 27 股 @ 179.5',text)
-        self.assertIn('緯創 3231｜27 股 成本 179.5 → 176',text)
-        self.assertIn('選定時的回測',text)
-        self.assertIn('0050 在 120 日線之上、全市場平均在 20 日線之上，可開新單',text)
+    def test_the_week_is_the_account_its_trades_and_its_holdings(self):
+        self.assertEqual(weekend.build('weekly',NOW,self.s).split('\n')[2:],
+                         ['・買進 緯創 3231 27 股，179.5','持股 1 檔','・緯創 3231 成本 179.5 → 176（-1.9%），停損 161.5'])
 
-    def test_a_shut_market_says_which_condition_shut_it(self):
+    def test_a_shut_market_is_said(self):
         self.s.set_meta('daily_scan',{'market_open':False,'market_why':'全市場平均（等權重）在 20 日線之下'})
-        self.assertIn('大盤濾網：全市場平均（等權重）在 20 日線之下，暫停開新單',weekend.build('weekly',NOW,self.s))
-
-    def test_an_early_win_rate_says_what_is_still_held(self):
-        text=weekend.build('weekly',NOW,self.s)
-        self.assertIn('持有中 1 檔：0 檔賺、1 檔賠',text)
-        self.assertIn('還不是最終成績',text)
+        self.assertIn('大盤還弱，波段先不買進',weekend.build('weekly',NOW,self.s))
 
     def test_the_outlook_lists_every_order_with_its_stop_and_target(self):
         text=weekend.build('outlook',NOW,self.s)
-        self.assertIn('台航 2617｜掛 31.05｜停損 27.9｜目標先看 33.8｜剩 3 個交易日',text)
+        self.assertIn('台航 2617：掛 31.05，停損 27.9，先看 33.8，剩 3 天',text)
         self.assertIn('停損 161.5',text)
+
+    def test_a_week_with_nothing_waiting_has_no_outlook(self):
+        self.s.set_meta('paper_runner',{'orders':[]})
+        paper.Book(100000,started_day='2026-10-02').save(self.s)
+        self.assertIsNone(weekend.build('outlook',NOW,self.s))
 
     def test_neither_uses_the_retired_valuation_words(self):
         for kind in ('weekly','outlook'):

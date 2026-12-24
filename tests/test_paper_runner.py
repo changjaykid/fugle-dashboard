@@ -43,7 +43,7 @@ class RunnerTests(unittest.TestCase):
         self.assertEqual(out['status'], 'ok')
         self.assertEqual(out['day'], '2026-04-01')
         self.assertEqual(out['behind'], '2026-04-03')
-        self.assertIn('尚未入庫', paper_runner.text(out))
+        self.assertIn('還沒進來', paper_runner.text(out))
 
     def test_nothing_to_process_is_reported_not_guessed(self):
         store, folder = store_with([], {})
@@ -93,7 +93,7 @@ class RunnerTests(unittest.TestCase):
                                    {'last_day': '2026-04-02', 'orders': [v1]})
         self.assertEqual(out['bought'], [])
         self.assertEqual(out['retired_orders'], ['2880'])
-        self.assertIn('取消舊規則留下的掛單：2880', paper_runner.text(out))
+        self.assertIn('取消舊掛單：2880', paper_runner.text(out))
 
     def test_a_missed_day_is_caught_up_and_the_stop_is_taken_the_next_session(self):
         bars = {'2026-04-02': {'2330': [600, 610, 580, 585, 100]},
@@ -105,7 +105,7 @@ class RunnerTests(unittest.TestCase):
         self.assertEqual(out['bought'][0]['price'], 590)
         self.assertEqual([(x['reason'], x['price'], x['held_days']) for x in out['sold']],
                          [('stop', 531.0, 2)])
-        self.assertIn('補跑 2 個交易日', paper_runner.text(out))
+        self.assertIn('補算了 2 個交易日', paper_runner.text(out))
 
     def test_a_split_while_held_restates_the_position_instead_of_stopping_it(self):
         # Bought 590 x 100 shares, stop 531. A 1:4 split: the next bar trades near 150.
@@ -231,8 +231,7 @@ class ReviewTests(unittest.TestCase):
             out = strategy_review.review(store, NOW, caller=fake)
             self.assertEqual(out['status'], 'ok')
             self.assertEqual(out['proposals'], [])
-            self.assertIn('本週沒有提出設定修改建議', out['text'])
-            self.assertIn('模型不能寫設定', out['text'])
+            self.assertIsNone(out['text'])   # nothing proposed: archived, not sent
             stored = store.meta('strategy_proposals')['reviews']
             self.assertEqual(len(stored), 1)
             self.assertFalse(stored[0]['applied'])
@@ -287,30 +286,38 @@ class ReviewTests(unittest.TestCase):
 
 
 
-class DeclinedReviewIsSaidTests(unittest.TestCase):
-    """A week with no review was silent.
+class AccountTextTests(unittest.TestCase):
+    """The 18:00 block: value first, then only what happened."""
+    PERF = {'net_equity': 87828.63, 'total_return_pct': -12.17, 'open_positions': 0}
+    QUIET = {'status': 'ok', 'day': '2026-12-23', 'performance': PERF, 'sold': [], 'bought': [], 'queued': [], 'stale_marks': []}
 
-    review() declining printed to stdout and returned 0, and the scheduler only
-    surfaces output from a command that fails. The first Saturday after the
-    lock fix it declined with 40 observations against 50 -- correct -- and the
-    channel heard nothing, which reads like a review that found nothing.
-    """
+    def test_a_quiet_day_is_two_lines(self):
+        self.assertEqual(paper_runner.text(self.QUIET), '波段帳戶 87,829 元（累計 -12.2%）\n今天沒有買賣，也沒有持股')
 
-    def test_too_early_says_why_and_what_it_means(self):
-        body = strategy_review.declined_text(
-            {'status': 'too_early', 'reason': '決策日誌只有 40 個已評估觀測，不足以檢討'})
-        self.assertIn('本週沒有檢討', body)
-        self.assertIn('40 個已評估觀測', body)
-        self.assertIn('不是「規則沒問題」', body)
+    def test_a_trading_day_names_each_trade_with_its_result_or_its_stop(self):
+        day = self.QUIET | {
+            'performance': self.PERF | {'open_positions': 1},
+            'sold': [{'name': '緯創', 'symbol': '3231', 'price': 176, 'profit': -95, 'return_pct': -2.4, 'reason': 'stop', 'why': 'w'}],
+            'bought': [{'name': '台航', 'symbol': '2617', 'shares': 300, 'price': 31.05, 'stop': 27.9}],
+            'queued': [{'name': '神達', 'limit': 79}]}
+        self.assertEqual(paper_runner.text(day).split('\n')[1:], [
+            '・賣出 緯創 3231 176，-95 元（-2.4%），停損', '・買進 台航 2617 300 股，31.05，停損 27.9',
+            '掛單 1 筆：神達 79', '持股 1 檔'])
 
-    def test_a_failed_model_call_is_named_as_one(self):
-        body = strategy_review.declined_text({'status': 'failed', 'reason': 'timeout'})
-        self.assertIn('模型檢討沒有完成', body)
-        self.assertIn('timeout', body)
 
-    def test_every_decline_review_can_return_has_a_message(self):
-        for status in ('too_early', 'no_account', 'attempts_exhausted', 'failed', 'unknown'):
-            with self.subTest(status=status):
-                body = strategy_review.declined_text({'status': status})
-                self.assertIn('本週沒有檢討', body)
-                self.assertGreater(len(body.splitlines()), 2)
+class ReviewMessageTests(unittest.TestCase):
+    """The channel hears of the weekly review when it proposes something or breaks, and not otherwise."""
+
+    def test_a_proposal_is_said_and_labelled_as_one(self):
+        body = strategy_review.text({'summary': 's', 'evidence_gaps': [], 'proposals': [
+            {'setting': '停損距離', 'from_value': '10%', 'to_value': '12%', 'why': '理由', 'what_would_disprove_it': 'x'}]})
+        self.assertEqual(body, '【股票 模擬】規則建議（不會自動套用）\n・停損距離從「10%」改成「12%」，理由')
+
+    def test_nothing_to_change_and_nothing_to_review_are_silent(self):
+        self.assertIsNone(strategy_review.text({'summary': 's', 'proposals': [], 'evidence_gaps': []}))
+        for status in ('too_early', 'no_account', 'attempts_exhausted'):
+            self.assertIsNone(strategy_review.declined_text({'status': status}))
+
+    def test_a_review_that_broke_is_said_whatever_its_status(self):
+        for status in ('failed', 'unknown', None):
+            self.assertIn('沒跑成功', strategy_review.declined_text({'status': status}))

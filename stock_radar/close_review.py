@@ -39,22 +39,24 @@ def revenue_text(day, folder=None):
     return body['text'] if body.get('day') == day and body.get('status') == 'ok' and body.get('text') else None
 
 
-def text(day, account, revenue=None):
-    lines = [f'台股收盤 {day}', '']
-    lines.append(account or '模擬帳戶今天的結算尚未完成；服務的狀態訊息會說明原因。')
-    if revenue:
-        lines += ['', revenue]
-    return '\n'.join(lines)
+def market_line(scan):
+    """Whether the rules may buy at all, when they may not: on such a day an idle account is not a fault."""
+    return ['大盤還弱，波段先不買進'] if scan and scan.get('market_open') is False else []
+
+
+def text(day, account, revenue=None, scan=None):
+    return '\n'.join([f'【股票 模擬】{day[5:]}', account or '⚠️ 波段帳戶今天還沒結算完成',
+                      *market_line(scan), *([revenue] if revenue else [])])
 
 
 def run(s, now, send=False, folder=None):
     day = str(last_completed_day(now, s.meta('trading_calendar')))
     account = paper_text(day, folder)
     revenue = revenue_text(day, folder)
-    body = text(day, account, revenue)
+    body = text(day, account, revenue, s.meta('daily_scan'))
     # Discord takes one message of at most 1900 characters: the revenue account's price list goes in a
     # message of its own when both do not fit, rather than failing the day's review.
-    bodies = [body] if len(body) <= LIMIT or not revenue else [text(day, account), revenue[:LIMIT]]
+    bodies = [body] if len(body) <= LIMIT or not revenue else [text(day, account, scan=s.meta('daily_scan')), revenue[:LIMIT]]
     s.set_meta('close_review', {'at': now.isoformat(), 'day': day, 'account': account is not None})
     if send:
         from .cli import _bot_token, _send_with_outbox

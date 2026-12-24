@@ -27,32 +27,14 @@ class ScanMorningTests(unittest.TestCase):
    for symbol,q in (quotes or {}).items():s.observe({'symbol':symbol,'as_of':self.NOW.isoformat()}|q)
    text=scan_morning(s,self.NOW);s.close()
   return text
- def test_the_order_leads_with_the_limit_the_band_and_the_stop(self):
+ def test_each_order_is_one_line_with_its_levels(self):
   text=self.run_with(self.scan())
-  self.assertEqual(text.split('\n')[0],'台股盤前 10/14（三）08:55')
-  self.assertIn('✅ 今天掛單 1 檔',text)
-  self.assertIn('台積電 2330（產業未知）── 掛 960（收盤 1000，低 4.0%）',text)
-  self.assertIn('先看 1060（+10.4%）／停損 864',text)
-  self.assertIn('自高點回落 3% 賣',text)
-  self.assertNotIn('上升趨勢中回檔',text)
-  self.assertLessEqual(len(text),1900)
- def test_the_order_carries_what_helps_decide_it(self):
-  c=self.scan()['candidates'][0]|{'industry':'半導體業','stop_pct':10.0,'reward_risk':1.04,
-     'foreign_lots':1200,'trust_lots':-35,'return_60_pct':12.0,'vs_market_60_pct':8.5}
-  text=self.run_with(self.scan(candidates=[c]))
-  self.assertIn('台積電 2330（半導體業）',text)
-  self.assertIn('先看 1060（+10.4%）／停損 864（−10.0%）',text)
-  self.assertNotIn('報酬風險比',text)
-  self.assertIn('外資 +1,200 張｜投信 -35 張',text)
-  self.assertIn('這套規則回測',text)
- def test_a_weak_market_places_nothing_and_says_why(self):
-  text=self.run_with(self.scan(market_open=False,market_why='全市場平均（等權重）在 20 日線之下',candidates=[]))
-  self.assertIn('今天不掛新單：全市場平均（等權重）在 20 日線之下',text);self.assertNotIn('✅',text)
- def test_no_candidate_names_the_nearest_miss(self):
-  text=self.run_with(self.scan(candidates=[],near=[{'symbol':'2317','name':'鴻海','why':'回檔量能 1.4 倍，賣壓未縮'}]))
-  self.assertIn('今天沒有符合條件的標的',text);self.assertIn('鴻海 2317－回檔量能 1.4 倍',text)
+  self.assertEqual(text,'【股票 模擬】10-14 今天掛單 1 檔（跌到掛價才買）\n・台積電 2330：掛 960，停損 864，先看 1060，約 10 股 9,600 元')
+ def test_a_morning_with_nothing_to_do_has_no_message(self):
+  self.assertIsNone(self.run_with(self.scan(candidates=[])))
+  self.assertIsNone(self.run_with(self.scan(market_open=False,market_why='全市場平均（等權重）在 20 日線之下')))
  def test_a_missing_scan_is_not_read_as_no_trade(self):
-  self.assertIn('這不是「不進場」的判斷',self.run_with(None))
+  self.assertIn('請勿依此下單',self.run_with(None))
  def test_a_trial_price_under_the_stop_cancels_the_order(self):
   text=self.run_with(self.scan(),{'2330':{'is_trial':True,'trial_price':850}})
   self.assertIn('試撮 850 已在停損之下，今天不買',text)
@@ -60,8 +42,12 @@ class ScanMorningTests(unittest.TestCase):
   stale={'2330':{'is_trial':True,'trial_price':850,'as_of':(self.NOW-timedelta(days=1)).isoformat()}}
   self.assertNotIn('試撮',self.run_with(self.scan(),stale))
 
-class HonestyTests(unittest.TestCase):
- def test_fit_keeps_the_answer_and_drops_detail_first(self):
-  from stock_radar.research_brief import fit,SITE
-  lines=['台股盤前','✅ 今天可以買 1 檔','1. 神達 3706 ── 掛 80，最高 90','   風險：'+'很長'*900,'另有 20 檔通過規則篩選但尚未研究，不是推薦 → 網站',SITE]
-  text=fit(lines);self.assertLessEqual(len(text),1900);self.assertIn('✅ 今天可以買 1 檔',text);self.assertIn('1. 神達 3706',text);self.assertNotIn('風險：',text)
+class LengthTests(unittest.TestCase):
+ def test_a_full_list_and_a_rebalance_fit_one_message(self):
+  c=ScanMorningTests().scan()['candidates'][0]
+  plan={'day':'2026-10-14','month':'2026-09','planned_at':'2026-10-14T06:31:00+08:00','version':'x',
+        'picks':[{'symbol':str(1000+i),'cap':1234.5} for i in range(40)],'names':{str(1000+i):'很長的公司名稱' for i in range(40)}}
+  with tempfile.TemporaryDirectory() as d:
+   s=Store(Path(d)/'t.db');s.set_meta('daily_scan',ScanMorningTests().scan(candidates=[c]*12));s.set_meta('revenue_plan',plan)
+   text=scan_morning(s,ScanMorningTests.NOW);s.close()
+  self.assertLessEqual(len(text),1900);self.assertIn('另有 2 檔見網站',text);self.assertIn('營收帳戶今天換股：40 檔',text)

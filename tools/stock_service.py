@@ -50,7 +50,9 @@ def secondary(args,step,attempts=1):
         FAILED.append(step)
         print(json.dumps({'status':'secondary_failed','step':step,'error_type':type(e).__name__}),file=sys.stderr,flush=True)
 
-SITE='https://changjaykid.github.io/fugle-dashboard/'
+# What a failed step is called to the user.
+STEPS={'close_review':'收盤報告','journal evaluate':'決策紀錄','journal record':'決策紀錄','paper_runner':'波段帳戶結算',
+       'profile':'公司資料','revenue plan':'營收選股','revenue_book':'營收帳戶結算','strategy_review':'規則檢討'}
 
 def alert(text):
     # A silent morning looks like "nothing to buy"; say plainly that the system failed instead.
@@ -119,7 +121,7 @@ def main():
                     try:cal=_s.meta('trading_calendar')
                     finally:_s.close()
                     if cal and _td(now.date(),cal):
-                        alert(f"台股系統｜{now:%m/%d %H:%M}\n【系統異常】今天沒有送出盤前建議（08:55 未執行或發送失敗）。這不是「不進場」的判斷，請勿依此下單。\nhttps://changjaykid.github.io/fugle-dashboard/")
+                        alert(f"【股票】⚠️ {now:%m-%d} 早上的檢查沒有執行，今天有沒有該掛的單還不知道")
                         from stock_radar.store import atomic_json as _aj;_aj(D/'morning-alert.json',{'date':str(now.date())})
             # Free TWSE quotes during the session: no Fugle quota, no tokens, silent unless something changed.
             print(run([PY,'-m','stock_radar.intraday','--db',str(D/'prod.db'),'--send']).strip())
@@ -172,7 +174,7 @@ def main():
                 posted=D/'morning-message.json';told=D/'morning-alert.json'
                 ran=posted.exists() and json.loads(posted.read_text()).get('date')==str(now.date())
                 ran=ran or (told.exists() and json.loads(told.read_text()).get('date')==str(now.date()))
-                if not ran:alert(f"台股系統｜{now:%m/%d %H:%M}\n【系統異常】今天是交易日，但沒有送出盤前建議（08:55 未執行或發送失敗）。請檢查舊 Mac 的排程。\nhttps://changjaykid.github.io/fugle-dashboard/")
+                if not ran:alert(f"【股票】⚠️ {now:%m-%d} 早上的檢查沒有執行")
                 # The simulated account advances on closing bars, before the review that reports it.
                 # It is secondary: a failure here must not cost the day's review, and the status line
                 # now says when it happened.
@@ -191,8 +193,7 @@ def main():
                     seen=D/'secondary-alert.json'
                     done=json.loads(seen.read_text()) if seen.exists() else {}
                     if done.get('date')!=str(now.date()) or sorted(done.get('steps') or [])!=sorted(FAILED):
-                        alert(f"台股系統｜{now:%m/%d %H:%M}\n【流程不完整】主線完成，但這些步驟失敗："
-                              f"{'、'.join(FAILED)}。報表與追蹤數字可能停在上一次成功的版本。\n{SITE}")
+                        alert(f"【股票】⚠️ {now:%m-%d} 收盤後有步驟失敗：{'、'.join(STEPS.get(x,x) for x in FAILED)}\n相關數字可能停在前一天")
                         from stock_radar.store import atomic_json as _aj;_aj(seen,{'date':str(now.date()),'steps':FAILED})
             run(cli+['backup','--out',str(D/('backup-'+now.strftime('%Y%m%d-%H%M%S')+'.db'))])
             # Retention: newest 14 database backups.
@@ -238,8 +239,10 @@ def main():
                 for line in out.splitlines():
                     try:r=json.loads(line)
                     except ValueError:continue
-                    if r.get('message_id') and r.get('status')!='edit_failed':
-                        from stock_radar.store import atomic_json as _aj;_aj(sent,{'date':str(now.date()),'message_id':r['message_id']})
+                    # A quiet morning has no message; the day is written down all the same, or 09:05 and
+                    # 18:00 would report the run as missing.
+                    if r.get('status')=='quiet' or r.get('message_id') and r.get('status')!='edit_failed':
+                        from stock_radar.store import atomic_json as _aj;_aj(sent,{'date':str(now.date()),'message_id':r.get('message_id') or today.get('message_id')})
         done={'at':now.isoformat(),'task':a.task,'status':'ok' if not FAILED else 'ok_with_failures'}
         if FAILED:done['failed_steps']=FAILED
         print(json.dumps(done))
@@ -249,11 +252,11 @@ if __name__=='__main__':
         task=sys.argv[1] if len(sys.argv)>1 else '';t=datetime.datetime.now(ZoneInfo('Asia/Taipei'));why=f"{type(e).__name__}: {str(e)[:80]}"
         # Same fields as a success line, so the last line of the log says which run failed and when.
         print(json.dumps({'at':t.isoformat(),'task':task,'status':'failed','error_type':type(e).__name__}),flush=True)
-        what={'notify':'今天盤前流程失敗，沒有產生建議。這不是「不進場」的判斷，請勿依此下單。',
-              'intraday':'盤中重新判斷失敗，本輪沒有檢查；下一輪會再試。',
-              'recheck':'今天 08:55 盤前流程失敗，沒有送出當日建議。這不是「不進場」的判斷，請勿依此下單。',
-              'refresh':'早上資料更新失敗，網站與估值停在上一次成功的版本；08:55 可能無法確認。',
-              'close':'收盤資料更新失敗，網站停在上一次成功的版本。',
-              'weekly':'週六週報產生失敗。','outlook':'週日下週觀察清單產生失敗。'}.get(task)
-        if what:alert(f"台股系統｜{t:%m/%d %H:%M}\n【系統異常】{what}（{why}）\nhttps://changjaykid.github.io/fugle-dashboard/")
+        what={'notify':'早上的報價更新失敗，08:55 會再試一次',
+              'intraday':'盤中檢查失敗一次，下一輪會再試',
+              'recheck':'早上的檢查失敗，今天有沒有該掛的單還不知道',
+              'refresh':'早上的資料更新失敗，網站停在前一天',
+              'close':'收盤資料更新失敗，網站停在前一天',
+              'weekly':'週報產生失敗','outlook':'下週計畫產生失敗'}.get(task)
+        if what:alert(f"【股票】⚠️ {t:%m-%d %H:%M} {what}")
         sys.exit(1)

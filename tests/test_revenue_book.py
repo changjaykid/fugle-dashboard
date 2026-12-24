@@ -174,18 +174,17 @@ class Prices(Fixture):
         plan = rb.plan(self.store, datetime(2027, 1, 11, 6, 31, tzinfo=TW))
         self.assertTrue(all(p['close'] == 100.0 and p['cap'] == 106.0 for p in plan['picks']))
         lines = rb.morning_lines(self.store.meta('revenue_plan'), '2027-01-11', 1500)
-        self.assertIn('昨收 +6%', lines[1])
-        self.assertIn(f"名{symbols[-1]} 106", lines[2])
+        self.assertIn('營收帳戶今天換股', lines[0])
+        self.assertIn(f"名{symbols[-1]} 106", lines[1])
         self.assertEqual(rb.morning_lines(self.store.meta('revenue_plan'), '2027-01-12', 1500), [])
         short = rb.morning_lines(self.store.meta('revenue_plan'), '2027-01-11', 300)
-        self.assertIn('全名單見收盤報告', short[2])
+        self.assertIn('全部見收盤報告', short[1])
 
     def test_an_open_under_the_cap_buys_at_the_open_with_the_stop_15_percent_under(self):
         _, result = self.opened([104.0, 108.0, 101.0, 107.0, 1000])
         bought = result['steps'][-1]['bought']
         self.assertTrue(all(b['price'] == 104.0 and b['stop'] == 88.4 for b in bought))
         self.assertIn('104／88.4', rb.text(result))
-        self.assertNotIn('持股停損價', rb.text(result))   # the buying day already lists every stop
 
     def test_a_gap_past_the_cap_that_never_comes_back_is_not_bought(self):
         _, result = self.opened([108.0, 110.0, 107.0, 109.0, 1000])
@@ -193,7 +192,7 @@ class Prices(Fixture):
         self.assertEqual(step['bought'], [])
         self.assertEqual(len(step['refused']), rb.TOP)
         self.assertEqual(rb.load_book(self.store).positions, {})
-        self.assertIn('跳空超過 6%', rb.text(result))
+        self.assertIn('開盤漲太多沒買', rb.text(result))
 
     def test_the_stop_sells_and_the_name_waits_for_the_next_rebalance(self):
         symbols, _ = self.opened([100.0, 101.0, 99.0, 100.0, 1000])
@@ -214,7 +213,6 @@ class Prices(Fixture):
         self.assertEqual(len(book.positions), rb.TOP - 2)
         self.assertEqual({c['exit_reason'] for c in book.closed}, {'stop'})
         self.assertIn('停損賣出', rb.text(result))
-        self.assertIn('持股停損價', rb.text(result))
 
     def test_a_low_under_the_stop_on_the_buying_day_sells_it_that_day(self):
         _, result = self.opened([100.0, 101.0, 84.0, 90.0, 1000])

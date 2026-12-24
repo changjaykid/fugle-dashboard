@@ -375,48 +375,40 @@ def morning_lines(plan_, day, room):
     p = tradable(plan_, day)
     if not p or not all(x.get('cap') for x in p['picks']):
         return []
-    head = (f"📊 營收驚喜帳戶今天換股（{p['month']} 營收）：{len(p['picks'])} 檔各掛「昨收 +6%」限價買，"
-            f"開盤價在掛價以下就以開盤價成交；成交後停損設在成交價 −15%，下月換股日掉出名單就賣。")
+    head = f"營收帳戶今天換股：{len(p['picks'])} 檔，開盤不超過下面的價格就買，停損設在成交價 −15%"
     names = p.get('names') or {}
     items, used = [], len(head) + 10
     for x in p['picks']:
         item = f"{names.get(x['symbol'], x['symbol'])} {x['cap']:g}"
         if used + len(item) + 1 > room:
-            items.append(f"等 {len(p['picks'])} 檔（全名單見收盤報告）")
+            items.append(f"等 {len(p['picks'])} 檔（全部見收盤報告）")
             break
         items.append(item)
         used += len(item) + 1
-    return ['', head, '掛價：' + '、'.join(items)]
+    return [head, '、'.join(items)]
 
 
 def text(result):
     if result['status'] != 'ok':
         return None
     p = result['performance']
-    lines = [f"營收驚喜帳戶（並行測試，起始 {p['starting_cash']:,.0f} 元）：淨值 {p['net_equity']:,.0f} 元"
-             f"（{p['total_return_pct']:+.2f}%），持股 {p['open_positions']} 檔"]
-    if result.get('swing_return_pct') is not None:
-        lines[-1] += f"；同期波段帳戶 {result['swing_return_pct']:+.2f}%"
+    lines = [f"營收帳戶 {p['net_equity']:,.0f} 元（累計 {p['total_return_pct']:+.1f}%）"]
+    if p['open_positions']:
+        lines[0] += f"，持股 {p['open_positions']} 檔"
+    elif result.get('next_rebalance'):
+        lines[0] += f"，{result['next_rebalance'][5:]} 開盤開始買進"
     for step in result['steps']:
         if step.get('late_plan'):
-            lines.append(f"{step['day']} 是換股日，但選股名單沒有在開盤前產生，本月不換股（不追價）。")
+            lines.append(f"⚠️ {step['day'][5:]} 是換股日，但選股名單沒有在開盤前產生，本月不換股")
         if step['bought'] or step['sold'] or step.get('refused'):
-            lines.append(f"{step['day']} 換股：賣出 {len(step['sold'])} 檔、買進 {len(step['bought'])} 檔、"
-                         f"續抱 {len(step['kept'])} 檔（限價昨收 +6%，開盤價在其下即以開盤價成交）")
+            lines.append(f"{step['day'][5:]} 換股：賣出 {len(step['sold'])} 檔、買進 {len(step['bought'])} 檔、續抱 {len(step['kept'])} 檔")
             if step['bought']:
-                lines.append('新買進（成交價／停損）：' + '、'.join(
+                lines.append('買進（成交價／停損）：' + '、'.join(
                     f"{b['name']} {b['price']:g}／{b['stop']:g}" if b.get('stop') else b['name'] for b in step['bought']))
             if step.get('refused'):
-                lines.append('開盤跳空超過 6% 沒買：' + '、'.join(
-                    f"{r['name']}（開 {r['open']:g}＞掛 {r['cap']:g}）" for r in step['refused']) + '，該檔本月空著。')
+                lines.append('開盤漲太多沒買：' + '、'.join(r['name'] for r in step['refused']))
         for x in step.get('stopped') or []:
-            lines.append(f"{step['day']} 停損賣出 {x['name']} {x['price']:g}（{x['return_pct']:+.1f}%），"
-                         f"本月空著到下次換股。")
-    held = result.get('holdings') or []
-    if held and not any(step['bought'] for step in result['steps']):   # a buying day lists them above
-        lines.append('持股停損價：' + '、'.join(f"{h['name']} {h['stop']:g}" for h in held if h.get('stop')))
-    if p['open_positions'] == 0 and result.get('next_rebalance'):
-        lines.append(f"第一次建倉：{result['next_rebalance']} 開盤（每月 10 日營收公布完後的第一個交易日）。")
+            lines.append(f"・停損賣出 {x['name']} {x['price']:g}（{x['return_pct']:+.1f}%）")
     return '\n'.join(lines)
 
 

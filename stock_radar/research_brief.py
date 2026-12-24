@@ -5,7 +5,7 @@ from pathlib import Path
 from .domain import TW,positive,stamp
 from .store import Store,atomic_json
 URL='https://www.twse.com.tw/exchangeReport/STOCK_DAY_ALL?response=open_data'
-SITE='https://changjaykid.github.io/fugle-dashboard/'
+LIMIT=1900   # stock_radar.discord.MESSAGE_CHAR_LIMIT
 
 def parse_closes(text,now):
     out={}
@@ -26,14 +26,7 @@ def sync_close(s,now):
         if i['symbol'] in rows:s.set_fact(i['symbol'],'public_close',rows[i['symbol']])
     s.set_meta('public_close_sync',{'at':now.isoformat(),'count':len(rows)})
 
-WEEKDAYS='一二三四五六日'
-MAX_STOCKS=5
-def fit(lines,limit=1900):
-    """Discord takes one message: shed risk lines first, then the ETF section, never the answer."""
-    text='\n'.join(lines)
-    if len(text)>limit:lines=[l for l in lines if not l.strip().startswith('風險：')];text='\n'.join(lines)
-    if len(text)>limit:lines=[l for l in lines if not l.strip().startswith('另有 ')];text='\n'.join(lines)
-    return text[:limit]
+MAX_STOCKS=10
 
 def todays_quote(s,symbol,now):
     """This morning's quote for symbol, or None: yesterday's price must not read as today's trial."""
@@ -42,57 +35,27 @@ def todays_quote(s,symbol,now):
     return q if at and at.astimezone(TW).date()==now.date() else None
 
 def scan_morning(s,now):
-    """The pre-open message: tonight's orders from swing.py. Answer first, the levels under it, nothing else.
+    """The pre-open message: today's orders from swing.py and the revenue account's rebalance; None on a
+    morning with neither. The levels come from last night's close. 08:55's trial price, synced by the 08:50
+    run, says whether the limit is still below the market.
 
-    The levels come from last night's close. 08:55's trial price, synced by the 08:50 run, says whether the
-    limit is still below the market."""
+    It was sent every morning until 2026-12-24, saying at length that there was nothing to buy; the 18:00
+    message says whether the market lets the rules buy, and stock_service still notices a run that never came."""
     from .daily_scan import annotate
-    payload=annotate(s,s.meta('daily_scan')) or {}
-    head=f"台股盤前 {now.month}/{now.day}（{WEEKDAYS[now.weekday()]}）{now:%H:%M}"
-    if not payload:
-        return '\n'.join([head,'','⚠️ 昨晚沒有產生掃描結果，今天不提供買點。這不是「不進場」的判斷，請勿依此下單。',SITE])
-    picks=payload.get('candidates') or []
-    t=payload.get('tally') or {}
-    lines=[head,'']
-    if not payload.get('market_open'):
-        lines.append(f"⛔ 今天不掛新單：{payload.get('market_why') or '大盤條件未過'}，大盤走弱時這套規則不進場。")
-    elif picks:
-        lines.append(f"✅ 今天掛單 {len(picks)} 檔（限價掛在相對低點，跌到才買，最多掛 5 個交易日）")
-        for n,c in enumerate(picks[:MAX_STOCKS],1):
-            lines.append('')
-            lines.append(f"{n}. {c['name']} {c['symbol']}（{c.get('industry') or '產業未知'}）── 掛 {c['limit']:g}（收盤 {c['close']:g}，低 {c['below_close_pct']:.1f}%）")
-            if c.get('business'):lines.append(f"   {c['business'][:40]}")
-            size=f"｜約 {c['suggested_shares']} 股 {c['suggested_amount']:,} 元" if c.get('suggested_shares') else ''
-            # No reward/risk here: the target is where the trail starts, not where the trade ends, so a
-            # ratio against it reads 0.8 for a rule that has averaged +2.0% a trade. The rule's own record
-            # is stated once, under the list.
-            lines.append(f"   先看 {c['target']:g}（+{c['target_pct']:.1f}%）／停損 {c['stop']:g}"
-                         +(f"（−{c['stop_pct']:.1f}%）" if c.get('stop_pct') else '')+size)
-            facts=[f"外資 {c['foreign_lots']:+,} 張",f"投信 {c['trust_lots']:+,} 張"] if 'foreign_lots' in c else []
-            if c.get('revenue_yoy_pct') is not None:facts.append(f"營收年增 {c['revenue_yoy_pct']:+.0f}%")
-            if c.get('pe'):facts.append(f"本益比 {c['pe']:g}")
-            if facts:lines.append('   '+'｜'.join(facts))
-            q=todays_quote(s,c['symbol'],now)
-            trial=positive((q or {}).get('trial_price') if (q or {}).get('is_trial') else (q or {}).get('price'))
-            if trial and trial<=c['stop']:
-                lines.append(f"   ⚠️ 試撮 {trial:g} 已在停損之下，今天不買")
-        if len(picks)>MAX_STOCKS:lines+=['',f"另有 {len(picks)-MAX_STOCKS} 檔見網站。"]
-        r=payload.get('rule_record') or {}
-        lines+=['',f"價位以 {payload['day']} 收盤計算；碰到目標後續抱、自高點回落 3% 賣。"
-                   +(f"這套規則回測 {r['trades']} 筆：勝率 {r['win_pct']:.0f}%、平均每筆 {r['mean_pct']:+.1f}%、持有約 {r['held_days']:.0f} 天。" if r else '')
-                   +"是否下單由你決定。"]
-    else:
-        lines.append('⛔ 今天沒有符合條件的標的，不掛新單')
-        near=(payload.get('near') or [])[:1]
-        if near:
-            lines.append(f"最接近：{near[0]['name']} {near[0]['symbol']}－{near[0]['why']}")
-    lines.append(f"掃描上市普通股 {t.get('universe',0)} 檔，可判斷 {t.get('judged',0)}，符合 {t.get('buy',0)}")
-    # The revenue-surprise account's rebalance morning: its buy limits, in the room the message has left.
     from .revenue_book import morning_lines
-    room=1900-len('\n'.join(lines))-len(SITE)-2
-    if room>200:lines+=morning_lines(s.meta('revenue_plan'),str(now.date()),room)
-    lines.append(SITE)
-    return fit(lines)
+    payload=annotate(s,s.meta('daily_scan')) or {}
+    if not payload:return '【股票 模擬】⚠️ 昨晚的掃描沒有產生結果，今天沒有買點可看，請勿依此下單'
+    picks=(payload.get('candidates') or []) if payload.get('market_open') else []
+    lines=[f"【股票 模擬】{now:%m-%d} 今天掛單 {len(picks)} 檔（跌到掛價才買）"] if picks else [f"【股票 模擬】{now:%m-%d}"]
+    for c in picks[:MAX_STOCKS]:
+        size=f"，約 {c['suggested_shares']} 股 {c['suggested_amount']:,} 元" if c.get('suggested_shares') else ''
+        lines.append(f"・{c['name']} {c['symbol']}：掛 {c['limit']:g}，停損 {c['stop']:g}，先看 {c['target']:g}{size}")
+        q=todays_quote(s,c['symbol'],now)
+        trial=positive((q or {}).get('trial_price') if (q or {}).get('is_trial') else (q or {}).get('price'))
+        if trial and trial<=c['stop']:lines.append(f"　⚠️ 試撮 {trial:g} 已在停損之下，今天不買")
+    if len(picks)>MAX_STOCKS:lines.append(f"另有 {len(picks)-MAX_STOCKS} 檔見網站")
+    lines+=morning_lines(s.meta('revenue_plan'),str(now.date()),LIMIT-len('\n'.join(lines)))
+    return '\n'.join(lines) if len(lines)>1 else None
 
 def main():
     p=argparse.ArgumentParser();p.add_argument('--db',type=Path,required=True);p.add_argument('--sync-close',action='store_true');p.add_argument('--send',action='store_true');p.add_argument('--scan-morning',action='store_true');p.add_argument('--out',type=Path);p.add_argument('--alert');p.add_argument('--edit-id');a=p.parse_args();now=datetime.now(TW);s=Store(a.db)
@@ -101,6 +64,7 @@ def main():
         if a.alert:text=a.alert
         elif a.scan_morning:
             text=scan_morning(s,now)
+            if text is None:print(json.dumps({'status':'quiet'}));return
         else:return
         if a.out:atomic_json(a.out,{'generated_at':now.isoformat(),'text':text})
         if a.send:
