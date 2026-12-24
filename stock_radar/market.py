@@ -116,6 +116,26 @@ def load(s,kind,n=None,since=None):
 # range. So only the unambiguous ones are removed, and dividends are left in for the strategy and the
 # benchmark alike, which keeps every comparison a price-return comparison.
 SPLIT_RATIO=(0.60,1.60)
+# A capital reduction halts the stock for four to seven sessions and reopens it at the reference price of
+# the smaller share count, often well under 1.6 times the last close: 56 stocks from 2022-06 to 2026-12 came
+# back 11% to 60% higher and read as that much profit. Nothing rises past the exchange's 10% limit in a
+# session, so a rise past it over a halt this long is the share count, not the price. A gap of a day or two is
+# a thin instrument nobody traded, and a fall over a halt may simply be a loss; both are left alone.
+HALT_RISE,HALT_SESSIONS=1.11,4
+
+def _breaks(prices):
+    """{symbol: [(index, ratio)]} for every change of the share count, oldest first."""
+    series={}
+    for k,(_,table) in enumerate(prices):
+        for sym,bar in table.items():
+            if bar and bar[3]:series.setdefault(sym,[]).append((k,bar[3]))
+    found={}
+    for sym,rows in series.items():
+        for (ka,a),(kb,b) in zip(rows,rows[1:]):
+            ratio=b/a
+            if ratio<SPLIT_RATIO[0] or ratio>SPLIT_RATIO[1] or (ratio>HALT_RISE and kb-ka>HALT_SESSIONS):
+                found.setdefault(sym,[]).append((kb,ratio))
+    return found
 
 def split_adjust(prices):
     """Return a copy of `prices` with splits and capital reductions removed from the series.
@@ -123,27 +143,13 @@ def split_adjust(prices):
     0050 went 188.65 -> 47.57 on 2025-06-18, a 1:4 split, and the stored prices are as filed. Left alone
     that is a -74.8% day: it makes the benchmark wrong in any window containing it, it makes a position
     held across it look like a catastrophic loss, and it drops the stock to the bottom of its own 60-day
-    range so the structure reads as a collapse. Nine symbols do this in five years.
+    range so the structure reads as a collapse.
 
-    Detection is unambiguous because the exchange's own limit is 10%: a move past 11% cannot be a price
-    change. Prices BEFORE the event are scaled so the series is continuous, which is the convention that
-    keeps every return computed across the event correct. Volume is scaled the other way so turnover in
-    dollars is unchanged. Ex-dividend drops are inside the limit and are left alone: they are real price
-    returns, and this agent compares price returns throughout."""
-    days=[d for d,_ in prices]
-    series={}
-    for k,(d,table) in enumerate(prices):
-        for sym,bar in table.items():
-            if bar and bar[3]:series.setdefault(sym,[]).append((k,bar))
-    factors={}
-    for sym,rows in series.items():
-        events=[]
-        for (ka,a),(kb,b) in zip(rows,rows[1:]):
-            if a[3] and b[3]:
-                ratio=b[3]/a[3]
-                if ratio<SPLIT_RATIO[0] or ratio>SPLIT_RATIO[1]:
-                    events.append((kb,ratio))
-        if events:factors[sym]=events
+    Prices BEFORE the event are scaled so the series is continuous, which is the convention that keeps
+    every return computed across the event correct. Volume is scaled the other way so turnover in dollars
+    is unchanged. Ex-dividend drops are left alone: they are real price returns, and this agent compares
+    price returns throughout."""
+    factors=_breaks(prices)
     if not factors:return prices
     out=[(d,dict(t)) for d,t in prices]
     for sym,events in factors.items():
@@ -157,19 +163,8 @@ def split_adjust(prices):
     return out
 
 def corporate_actions(prices):
-    """{symbol: [(day, ratio)]} for every break split_adjust would remove. For reporting, not for maths."""
-    days=[d for d,_ in prices];found={}
-    series={}
-    for k,(d,table) in enumerate(prices):
-        for sym,bar in table.items():
-            if bar and bar[3]:series.setdefault(sym,[]).append((k,bar))
-    for sym,rows in series.items():
-        for (ka,a),(kb,b) in zip(rows,rows[1:]):
-            if a[3] and b[3]:
-                ratio=b[3]/a[3]
-                if ratio<SPLIT_RATIO[0] or ratio>SPLIT_RATIO[1]:
-                    found.setdefault(sym,[]).append((days[kb],round(ratio,4)))
-    return found
+    """{symbol: [(day, ratio)]} for every break split_adjust would remove."""
+    return {sym:[(prices[k][0],round(ratio,4)) for k,ratio in rows] for sym,rows in _breaks(prices).items()}
 
 def liquidity(prices,days=LIQUIDITY_DAYS):
     """Average daily lots over the last `days` sessions; a session without trades counts as zero."""

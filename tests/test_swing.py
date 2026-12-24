@@ -209,6 +209,26 @@ class FollowAndJournalTests(unittest.TestCase):
         held = journal.stats(store, held_back=True)
         self.assertEqual((held['proposed'], journal.stats(store)['proposed']), (1, 1))
 
+    def test_an_order_filled_before_a_share_count_change_stays_filled(self):
+        folder = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, folder)
+        store = Store(folder / 'j.db')
+        self.addCleanup(store.close)
+        # Filled at 95, halted seven sessions, reopened 1.4 times higher on 1.4 times fewer shares.
+        bars = ([[100, 101, 99, 100, 1000]] * 30 + [[99, 100, 94, 96, 1000]] + [None] * 7
+                + [[134.4, 135, 134, 134.4, 700]])
+        days = sessions(len(bars))
+        with store.transaction():
+            for d, b in zip(days, bars):
+                store.db.execute('INSERT INTO market_days VALUES(?,?,?)',
+                                 (d, 'prices', json.dumps({'2330': b} if b else {})))
+        store.set_meta('daily_scan', {'version': swing.VERSION, 'day': days[29], 'held_back': [], 'candidates': [
+            {'symbol': '2330', 'name': '台積電', 'close': 100, 'limit': 95, 'target': 102, 'stop': 85.5,
+             'flow_share': 0.02, 'why': '測試'}]})
+        journal.record(store); journal.evaluate(store)
+        st = journal.stats(store)
+        self.assertEqual((st['unfilled'], st['open'] + st['closed']), (0, 1))
+
 
 if __name__ == '__main__':
     unittest.main()

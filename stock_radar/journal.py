@@ -42,7 +42,8 @@ def evaluate(store):
     if not open_rows:
         return {'status': 'ok', 'settled': 0}
     since = min(r['day'] for _, r in open_rows)
-    prices = market.split_adjust(market.load(store, 'prices', since=since))
+    raw = market.load(store, 'prices', since=since)
+    prices = market.split_adjust(raw)
     index = {d: k for k, (d, _) in enumerate(prices)}
     settled = 0
     with store.transaction():
@@ -50,7 +51,11 @@ def evaluate(store):
             k = index.get(row['day'])
             if k is None:
                 continue
-            row['outcome'] = swing.follow(prices, k, row['symbol'], row['limit'])
+            # The limit is in the prices of the day it was written; the bars are in the newest scale. After a
+            # split or capital reduction the two differ, and an order long filled read as never filled.
+            filed, now = raw[k][1].get(row['symbol']), prices[k][1].get(row['symbol'])
+            scale = now[3] / filed[3] if filed and filed[3] else 1
+            row['outcome'] = swing.follow(prices, k, row['symbol'], row['limit'] * scale)
             settled += row['outcome']['status'] in ('closed', 'unfilled')
             store.db.execute('UPDATE scan_journal SET payload=? WHERE id=?', (dumps(row), key))
     return {'status': 'ok', 'settled': settled}

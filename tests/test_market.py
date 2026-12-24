@@ -42,4 +42,17 @@ class MarketTests(unittest.TestCase):
   prices=[('d1',{'A':[1,1,1,1,3000]}),('d2',{'A':[1,1,1,1,1000],'B':[1,1,1,1,500]})]
   self.assertEqual(market.liquidity(prices,days=2),{'A':2000.0,'B':250.0})
 
+class Breaks(unittest.TestCase):
+ def table(self,closes):return [(f'd{k}',{'A':[c,c,c,c,1000]} if c else {}) for k,c in enumerate(closes)]
+ def test_a_capital_reduction_over_a_halt_is_not_a_gain(self):
+  prices=self.table([10,10]+[None]*7+[14,14])
+  self.assertEqual(market.corporate_actions(prices),{'A':[('d9',1.4)]})
+  self.assertEqual([t['A'][3] for _,t in market.split_adjust(prices) if t],[14,14,14,14])
+ def test_a_limit_up_day_and_a_rise_over_days_nobody_traded_stay(self):
+  prices=self.table([10,11,None,None,13])
+  self.assertEqual(market.corporate_actions(prices),{})
+  self.assertIs(market.split_adjust(prices)[1][1]['A'],prices[1][1]['A'])
+ def test_a_fall_over_a_halt_is_a_loss(self):
+  self.assertEqual(market.corporate_actions(self.table([10]+[None]*7+[7])),{})
+
 if __name__=='__main__':unittest.main()
