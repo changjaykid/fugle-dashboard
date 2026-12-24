@@ -1,6 +1,7 @@
 """Weekend reports for the accounts the agent trades: what the week did, and what is waiting for next week.
 
-Saturday, one short message: each account's value, what was bought and sold and why, what is held. Sunday
+Saturday, one short message: each account's value, what was bought and sold and why, what is held, and what
+the week had to teach (lessons.py). Sunday
 only when an order or a holding is waiting: each with its levels. Neither repeats the rules, the backtest or
 the market filter's wording (2026-12-24: 廢話太多); those are on the site.
 """
@@ -13,7 +14,7 @@ from .domain import TW
 from .store import Store, atomic_json
 from .cli import _bot_token, _send_with_outbox
 from .discord import channel_for
-from . import paper, revenue_book, swing
+from . import lessons, paper, revenue_book, swing
 from .close_review import market_line
 from .paper_runner import EXITS
 
@@ -47,6 +48,7 @@ def weekly(store, now):
     if book.positions:
         lines += [f'持股 {len(book.positions)} 檔', *map(_holding, book.positions.values())]
     lines += market_line(store.meta('daily_scan'))
+    lines += lessons.lines(store, book, monday, sold)
     if perf['closed_trades']:
         lines.append(f"開始至今平倉 {perf['closed_trades']} 筆，勝率 {perf['win_rate_pct']:.0f}%")
     other = revenue_book.load_book(store)
