@@ -29,6 +29,12 @@ class MarketTests(unittest.TestCase):
   r=market.parse('ratios',{'stat':'OK','date':'20260917','data':[['9999','x','5','0',114,'-','0.8','']]},date(2026,9,17));self.assertEqual(r['9999'][:2],[None,0.8])
   self.assertIsNone(market.parse('prices',{'stat':'很抱歉'},date(2026,9,17)))
   with self.assertRaises(ValueError):market.parse('ratios',{'stat':'OK','date':'20260916','data':[['1']]},date(2026,9,17))
+ def test_the_over_the_counter_report_is_read_by_its_columns_names(self):
+  d=date(2026,12,24);self.assertEqual(market.query('otc',d)['date'],'2026/12/24')
+  def body(rows):return {'stat':'ok','date':'20261224','tables':[{'title':'上櫃股票行情','fields':['代號','名稱','收盤','漲跌','開盤','最高','最低','均價','成交股數'],'data':rows},{'title':'管理股票','data':[]}]}
+  got=market.parse('otc',body([['8069','元太','145.00','+2.00','145.50','149.00','141.50','145.71','9,582,929'],['70001P','權證','1.00','0','1','1','1','1','5'],['5483','中美晶','---','---','---','---','---','---','0']]),d)
+  self.assertEqual(got,{'8069':[145.5,149.0,141.5,145.0,9582.929]})
+  self.assertIsNone(market.parse('otc',body([]),d))
  def test_sync_skips_calendar_holidays_and_keeps_n(self):
   http=Http({'20260918','20260917','20260915'})
   market.sync(self.s,datetime(2026,9,18,17,tzinfo=TW),http,pause=0,keep={'prices':3,'ratios':2,'flows':1})

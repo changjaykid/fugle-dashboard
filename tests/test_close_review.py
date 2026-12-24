@@ -24,23 +24,23 @@ class CloseReviewTests(unittest.TestCase):
     def test_the_account_is_the_message(self):
         self.write(DAY)
         out=cr.run(self.s,NOW,folder=self.folder)
-        self.assertTrue(out['text'].startswith('【股票 模擬】09-24\n'))
-        self.assertIn('淨值 100,052 元',out['text'])
+        self.assertTrue(out['messages'][0].startswith('【股票 模擬】09-24\n'))
+        self.assertIn('淨值 100,052 元',out['messages'][0])
 
     def test_the_retired_recommendation_wording_is_gone(self):
         self.write(DAY)
-        body=cr.run(self.s,NOW,folder=self.folder)['text']
+        body=cr.run(self.s,NOW,folder=self.folder)['messages'][0]
         self.assertNotIn('可掛價建議',body)
         self.assertNotIn('未列入建議',body)
 
     def test_an_account_not_written_for_the_day_is_said_not_invented(self):
         self.write('2026-09-23')
         out=cr.run(self.s,NOW,folder=self.folder)
-        self.assertIn('還沒結算完成',out['text'])
+        self.assertIn('還沒結算完成',out['messages'][0])
         self.assertFalse(self.s.meta('close_review')['account'])
 
     def test_a_market_that_shuts_the_rules_out_is_said_so_an_idle_account_is_no_fault(self):
         self.write(DAY)
-        self.assertNotIn('大盤還弱',cr.run(self.s,NOW,folder=self.folder)['text'])
+        self.assertNotIn('大盤還弱',cr.run(self.s,NOW,folder=self.folder)['messages'][0])
         self.s.set_meta('daily_scan',{'market_open':False})
-        self.assertIn('大盤還弱，波段先不買進',cr.run(self.s,NOW,folder=self.folder)['text'])
+        self.assertIn('大盤還弱，波段先不買進',cr.run(self.s,NOW,folder=self.folder)['messages'][0])

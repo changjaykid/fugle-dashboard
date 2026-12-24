@@ -154,7 +154,7 @@ def main():
             # the export, which publishes it. Primary, not secondary: a day with no scan is a day the
             # account must not trade, and that should fail loudly rather than quietly do nothing.
             run([PY,'-m','stock_radar.daily_scan','--db',str(D/'prod.db')])
-            # The parallel revenue-surprise account (revenue_book, 2026-12-16): last month's MOPS table, and
+            # The parallel revenue-surprise accounts (revenue_book, 2026-12-16): last month's MOPS tables, and
             # on the first trading day after the 10th the list it buys at that day's open. The list must be
             # written by this 06:30 run; one written after the open is never traded.
             secondary([PY,'-m','stock_radar.revenue_book','sync','--db',str(D/'prod.db')],'revenue sync',attempts=3)

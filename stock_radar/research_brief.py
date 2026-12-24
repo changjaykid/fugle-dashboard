@@ -35,14 +35,14 @@ def todays_quote(s,symbol,now):
     return q if at and at.astimezone(TW).date()==now.date() else None
 
 def scan_morning(s,now):
-    """The pre-open message: today's orders from swing.py and the revenue account's rebalance; None on a
-    morning with neither. The levels come from last night's close. 08:55's trial price, synced by the 08:50
+    """The pre-open message: today's orders from swing.py and the revenue accounts' rebalance; None on a
+    morning with none. The levels come from last night's close. 08:55's trial price, synced by the 08:50
     run, says whether the limit is still below the market.
 
     It was sent every morning until 2026-12-24, saying at length that there was nothing to buy; the 18:00
     message says whether the market lets the rules buy, and stock_service still notices a run that never came."""
     from .daily_scan import annotate
-    from .revenue_book import morning_lines
+    from .revenue_book import ACCOUNTS,morning_lines
     payload=annotate(s,s.meta('daily_scan')) or {}
     if not payload:return '【股票 模擬】⚠️ 昨晚的掃描沒有產生結果，今天沒有買點可看，請勿依此下單'
     picks=(payload.get('candidates') or []) if payload.get('market_open') else []
@@ -54,7 +54,7 @@ def scan_morning(s,now):
         trial=positive((q or {}).get('trial_price') if (q or {}).get('is_trial') else (q or {}).get('price'))
         if trial and trial<=c['stop']:lines.append(f"　⚠️ 試撮 {trial:g} 已在停損之下，今天不買")
     if len(picks)>MAX_STOCKS:lines.append(f"另有 {len(picks)-MAX_STOCKS} 檔見網站")
-    lines+=morning_lines(s.meta('revenue_plan'),str(now.date()),LIMIT-len('\n'.join(lines)))
+    for a in ACCOUNTS:lines+=morning_lines(a,s.meta(a.meta('plan')),str(now.date()),LIMIT-len('\n'.join(lines))-1)
     return '\n'.join(lines) if len(lines)>1 else None
 
 def main():

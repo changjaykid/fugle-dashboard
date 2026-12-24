@@ -51,10 +51,12 @@ def weekly(store, now):
     lines += lessons.lines(store, book, monday, sold)
     if perf['closed_trades']:
         lines.append(f"開始至今平倉 {perf['closed_trades']} 筆，勝率 {perf['win_rate_pct']:.0f}%")
-    other = revenue_book.load_book(store)
-    if other:
+    for account in revenue_book.ACCOUNTS:
+        other = revenue_book.load_book(store, account)
+        if not other:
+            continue
         perf = paper.performance(other)
-        lines.append(f"營收帳戶 {perf['net_equity']:,.0f} 元（累計 {perf['total_return_pct']:+.1f}%），持股 {perf['open_positions']} 檔")
+        lines.append(f"{account.name} {perf['net_equity']:,.0f} 元（累計 {perf['total_return_pct']:+.1f}%），持股 {perf['open_positions']} 檔")
     return '\n'.join(lines)
 
 

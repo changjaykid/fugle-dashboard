@@ -8,7 +8,7 @@ curve. Each agent keeps its own record and this only reads it:
           (`execution_events`, kind 'settled'), with the net the exchange reported after fees.
   Forex   the EBC MT5 Demo. Every agent order that closed: its closing deals (profit, commission,
           swap) joined to the order that opened it, as the weekly review counts them.
-  Stock   the two paper accounts in this database: the swing account and the revenue account.
+  Stock   the paper accounts in this database: the swing account and the revenue accounts.
 
 The other agents' databases are opened read-only (SQLite mode=ro) and never written. A database that is
 missing or unreadable is reported as such on the page, never as an agent with no trades.
@@ -178,5 +178,6 @@ def build(store, crypto_db=CRYPTO_DB, forex_db=FOREX_DB):
         _agent('crypto', '幣安合約', '真錢', 'USDT', lambda: crypto_trades(crypto_db)),
         _agent('forex', '外匯', '模擬帳戶', '美元', lambda: forex_trades(forex_db)),
         _paper(store, 'swing', '台股波段', paper.Book.load),
-        _paper(store, 'revenue', '台股營收驚喜', revenue_book.load_book),
+        *(_paper(store, a.key, '台股' + a.name.removesuffix('帳戶'), lambda s, a=a: revenue_book.load_book(s, a))
+          for a in revenue_book.ACCOUNTS),
     ]

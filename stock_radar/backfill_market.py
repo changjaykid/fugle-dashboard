@@ -40,7 +40,7 @@ def fetch_day(http, kind, day):
     rows are shaped even slightly differently from the live sync's would poison every measurement taken
     on the combined history, and silently."""
     body = http.get(market.URLS[kind],
-                    params={'response': 'json', 'date': day.strftime('%Y%m%d'), **market.PARAMS[kind]},
+                    params=market.query(kind, day),
                     headers=market.HEADERS, timeout=30).json()
     return market.parse(kind, body, day)
 

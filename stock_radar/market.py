@@ -1,18 +1,19 @@
-"""Full-market daily data from TWSE date-indexed reports: one request per trading day covers
-every listed security, so the whole market costs the same as one stock. No LLM.
+"""Full-market daily data from the exchanges' date-indexed reports: one request per trading day covers
+every security of a market, so the whole market costs the same as one stock. No LLM.
 
 prices: MI_INDEX 每日收盤行情  -> {symbol: [open, high, low, close, lots]}
 ratios: BWIBBU_d 本益比/淨值比 -> {symbol: [pe, pb, yield]}  (pe/pb None when not meaningful)
 flows:  T86 三大法人買賣超      -> {symbol: [foreign_lots, trust_lots]}
+otc:    TPEx 上櫃股票行情       -> as prices, ordinary shares only (the report is mostly warrants)
 """
-import argparse,json,time
+import argparse,json,re,time
 from datetime import date,datetime,timedelta
 from pathlib import Path
 from .domain import TW
 from .store import Store,dumps
 
-URLS={'prices':'https://www.twse.com.tw/exchangeReport/MI_INDEX','ratios':'https://www.twse.com.tw/exchangeReport/BWIBBU_d','flows':'https://www.twse.com.tw/fund/T86'}
-PARAMS={'prices':{'type':'ALLBUT0999'},'ratios':{'selectType':'ALL'},'flows':{'selectType':'ALLBUT0999'}}
+URLS={'prices':'https://www.twse.com.tw/exchangeReport/MI_INDEX','ratios':'https://www.twse.com.tw/exchangeReport/BWIBBU_d','flows':'https://www.twse.com.tw/fund/T86','otc':'https://www.tpex.org.tw/www/zh-tw/afterTrading/dailyQuotes'}
+PARAMS={'prices':{'type':'ALLBUT0999'},'ratios':{'selectType':'ALL'},'flows':{'selectType':'ALLBUT0999'},'otc':{'id':''}}
 # How many trading days of each dataset to retain. prices and ratios hold years rather than one year
 # because the entry-rule research of 2026-10-01 could not tell a signal from a single market regime:
 # 250 days covered 2026-03 to 09, in which 0050 returned 47% and the median liquid stock 13%. Momentum
@@ -22,12 +23,15 @@ PARAMS={'prices':{'type':'ALLBUT0999'},'ratios':{'selectType':'ALL'},'flows':{'s
 # nightly scan does not get slower as the archive grows.
 # flows joins prices and ratios at full depth: Strategy v1 scores institutional flow at 15 of 100
 # points, and ten days cannot be backtested against anything.
-KEEP={'prices':2200,'ratios':2200,'flows':2200}
+KEEP={'prices':2200,'ratios':2200,'flows':2200,'otc':2200}
 # The window the live pipeline reads. A year of ratios is what valuation_engine's median needs, plus
 # slack for missed sessions; research loads the whole archive instead by passing no limit.
 SCAN_DAYS=270
 HEADERS={'User-Agent':'Mozilla/5.0 (compatible; StockRadar/1.0)'}
 LIQUIDITY_LOTS=1000;LIQUIDITY_DAYS=20;PAUSE=2.5;LOOKBACK_DAYS=420
+
+def query(kind,d):
+    return {'response':'json','date':d.strftime('%Y/%m/%d' if kind=='otc' else '%Y%m%d'),**PARAMS[kind]}
 
 def _n(v):
     try:return float(str(v).replace(',',''))
@@ -36,8 +40,8 @@ def _pos(v):
     n=_n(v);return n if n and n>0 else None
 
 def parse(kind,body,d):
-    """Returns rows for day d, None when TWSE reports no data for that date, or raises on a mismatched response."""
-    if body.get('stat')!='OK':return None
+    """Returns rows for day d, None when the exchange reports no data for that date, or raises on a mismatched response."""
+    if str(body.get('stat')).upper()!='OK':return None
     if body.get('date')!=d.strftime('%Y%m%d'):raise ValueError(f'{kind} {d} 日期不符')
     if kind=='prices':
         t=next((t for t in body.get('tables') or [] if '每日收盤行情' in (t.get('title') or '')),None)
@@ -47,6 +51,15 @@ def parse(kind,body,d):
             close=_pos(r[8])
             if close:out[r[0].strip()]=[_pos(r[5]),_pos(r[6]),_pos(r[7]),close,round((_n(r[2]) or 0)/1000,3)]
         return out
+    if kind=='otc':
+        # By the columns' names: the report has gained columns over the years.
+        t=next((t for t in body.get('tables') or [] if '上櫃股票行情' in (t.get('title') or '')),None)
+        if not t or not t.get('data'):return None
+        at=[t['fields'].index(x) for x in ('開盤','最高','最低','收盤','成交股數')];out={}
+        for r in t['data']:
+            o,h,l,c=(_pos(r[i]) for i in at[:4]);sym=r[0].strip()
+            if c and re.fullmatch(r'[1-9]\d{3}',sym):out[sym]=[o,h,l,c,round((_n(r[at[4]]) or 0)/1000,3)]
+        return out or None
     rows=body.get('data') or []
     if not rows:return None
     if kind=='ratios':return {r[0].strip():[_pos(r[5]),_pos(r[6]),_n(r[3])] for r in rows}
@@ -75,7 +88,7 @@ def sync(s,now,http=None,pause=PAUSE,keep=KEEP):
             if open_ is False or ds in closed:d-=timedelta(days=1);continue
             if ds in have:count+=1;d-=timedelta(days=1);continue
             try:
-                body=http.get(URLS[kind],params={'response':'json','date':d.strftime('%Y%m%d'),**PARAMS[kind]},headers=HEADERS,timeout=30).json()
+                body=http.get(URLS[kind],params=query(kind,d),headers=HEADERS,timeout=30).json()
                 rows=parse(kind,body,d);time.sleep(pause)
                 if rows:
                     with s.transaction():s.db.execute('INSERT OR REPLACE INTO market_days VALUES(?,?,?)',(ds,kind,dumps(rows)))
