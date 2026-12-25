@@ -12,8 +12,6 @@
 - 保留 engine/engine.py、sim_engine.py、新聞／產業／模擬倉與 docs/dashboard.json 的既有欄位，避免破壞主機端未取得的四支下游報告。
 - 新增 stock_radar/：資料正規化、SQLite、估值版本、風險閘門、掛價、匯出與查詢。新增 docs/radar.json，舊檔不冒充新系統的已驗證報價。
 - 重做 docs/index.html 的操作畫面。原資訊可作為有明確日期的輔助資料。
-- 新增 openclaw/ 操作說明、排程定義與驗收程序；主機版本、既有排程、頻道權限核對後才啟用，避免重複回報。
-- 本機 /Users/macpro2024 尚未找到 OpenClaw、Fugle 金鑰或 GitHub 登入；既有腳本部署路徑為 /Users/kid/.openclaw/workspace/fugle-dashboard。目標主機待確認。
 
 ## 每日與每週
 

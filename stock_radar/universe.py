@@ -54,7 +54,6 @@ structure, not a fund at all, and must not be counted toward ETF coverage.
 """
 from __future__ import annotations
 
-import io
 import time
 from dataclasses import dataclass
 from typing import Iterable

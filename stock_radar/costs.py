@@ -115,8 +115,3 @@ def rate_at(value, kind='stock', shares=None, **kw):
         return float('inf')
     charge = (fee_for(shares, value / shares, **kw) if shares else fee(value, **kw)) * 2
     return round((charge + tax(value, kind)) / value * 100, 4)
-
-
-def breakeven_move(value, kind='stock', **kw):
-    """How far the price has to travel before the trade is worth nothing, in percent."""
-    return rate_at(value, kind, **kw)
