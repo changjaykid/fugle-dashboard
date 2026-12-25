@@ -2,7 +2,7 @@
 
 During the session TWSE's free feed carries real traded prices, so this runs on mis.twse.com.tw and never
 spends Fugle quota or tokens. It watches one thing: a held name falling through its stop (revenue_book.STOP).
-Nothing new means no message.
+Each is said once a day, and counts as said only when the message went out.
 """
 import argparse,json
 from datetime import datetime
@@ -33,12 +33,11 @@ def state(s,quotes):
         if price and price<=stop:events.append({'symbol':sym,'name':name,'price':price,'stop':stop})
     return events
 
-def new_events(s,events,now):
-    """At most one intraday message a day, carrying everything worth acting on at that moment."""
-    seen=s.meta('intraday_seen') or {};today=str(now.date())
-    if seen.get(today) or not events:return []
-    s.set_meta('intraday_seen',{today:sorted(e['symbol'] for e in events)})
-    return events
+def told(s,now):
+    return (s.meta('intraday_seen') or {}).get(str(now.date()),[])
+
+def tell(s,events,now):
+    s.set_meta('intraday_seen',{str(now.date()):sorted({*told(s,now),*(e['symbol'] for e in events)})})
 
 def text(events,now):
     return '\n'.join([f"【股票 模擬】盤中 {now:%H:%M}"]+[
@@ -54,13 +53,14 @@ def run(s,now,send=False,fetch=None):
         by_symbol={i['symbol']:i for i in s.instruments()}
         fetch=lambda: fetch_quotes([by_symbol[x] for x in symbols if x in by_symbol])
     quotes=fetch()
-    events=new_events(s,state(s,quotes),now)
+    seen=told(s,now);events=[e for e in state(s,quotes) if e['symbol'] not in seen]
     if not events:return {'status':'quiet','checked':len(quotes)}
     body=text(events,now)
     if send:
         from .cli import _bot_token,_send_with_outbox
         from .discord import channel_for
         result=_send_with_outbox(s,_bot_token(),body,channel=channel_for('alert'),now=now,max_attempts=1)
+        tell(s,events,now)      # a send that failed has raised, and the next round says it again
         return {'status':result.get('status'),'events':len(events)}
     return {'status':'built','events':len(events),'text':body}
 

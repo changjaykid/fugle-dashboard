@@ -53,13 +53,25 @@ class Session(Fixture):
     def prices(self, **own):
         return lambda: {s: {'symbol': s, 'price': own.get('s' + s, 100.0)} for s in LISTED}
 
-    def test_a_stop_breaking_is_said_once_a_day(self):
+    def round(self, hour, send, **own):
+        with mock.patch('stock_radar.cli._bot_token'), mock.patch('stock_radar.cli._send_with_outbox', send):
+            return intraday.run(self.store, at('2027-01-12', hour), True, self.prices(**own))['status']
+
+    def test_a_stop_breaking_is_said_once_a_day_and_another_one_still_is(self):
         self.bought()
-        now = at('2027-01-12', 10)
-        self.assertEqual(intraday.run(self.store, now, fetch=self.prices())['status'], 'quiet')
-        out = intraday.run(self.store, now, fetch=self.prices(s2099=59.5))
-        self.assertIn('名2099 2099 跌破停損（現價 59.5，停損 60）', out['text'])
-        self.assertEqual(intraday.run(self.store, at('2027-01-12', 11), fetch=self.prices(s2099=59.0))['status'], 'quiet')
+        send = mock.Mock(return_value={'status': 'sent'})
+        self.assertEqual(self.round(10, send), 'quiet')
+        self.assertEqual(self.round(10, send, s2099=59.5), 'sent')
+        self.assertIn('名2099 2099 跌破停損（現價 59.5，停損 60）', send.call_args.args[2])
+        self.assertEqual(self.round(11, send, s2099=59.0), 'quiet')
+        self.assertEqual(self.round(12, send, s2099=59.0, s2098=59.0), 'sent')
+        self.assertNotIn('2099', send.call_args.args[2])
+
+    def test_a_stop_whose_message_failed_is_said_the_next_round(self):
+        self.bought()
+        with self.assertRaises(OSError):
+            self.round(10, mock.Mock(side_effect=OSError('no network')), s2099=59.5)
+        self.assertEqual(self.round(11, mock.Mock(return_value={'status': 'sent'}), s2099=59.5), 'sent')
 
     def test_nothing_held_and_a_closed_day_ask_for_nothing(self):
         self.ready()

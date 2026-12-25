@@ -47,12 +47,14 @@ class Scoreboard(unittest.TestCase):
     def test_crypto_reads_every_settled_trade_with_its_r_and_chinese_name(self):
         path = self.crypto_db([
             (1795171215140, {'symbol': 'ETHUSDT', 'entry': 1745.48, 'stop': 1759.45, 'quantity': 0.062, 'net_pnl': -1.0044}),
-            (1795209916805, {'symbol': 'SOLUSDT', 'entry': 71.0, 'stop': 69.0, 'quantity': 1.0, 'net_pnl': 5.0, 'strategy': 'daily_breakout'}),
+            (1795209916805, {'symbol': 'SOLUSDT', 'entry': 71.0, 'stop': 69.0, 'quantity': 1.0, 'net_pnl': 5.0, 'strategy': 'breakout-d1-v2'}),
             (1795209916806, {'symbol': 'BTCUSDT', 'entry': 1, 'stop': 1, 'quantity': 1, 'net_pnl': None}),
         ])
         trades = scoreboard.crypto_trades(path)
         self.assertEqual([(t['symbol'], t['side'], t['r']) for t in trades], [('以太幣', '空', -1.16), ('索拉納', '多', 2.5)])
-        self.assertEqual(trades[1]['kind'], '日線突破')
+        self.assertEqual([t['kind'] for t in trades], ['主規則', '日線突破'])
+        self.assertEqual([scoreboard._crypto_rule(v) for v in ('breakout-h4-v1', 'bounce-short-v1', 'bounce-h4-v1', 'new-v1')],
+                         ['4 小時突破', '反彈放空', '4 小時反彈放空', '其他規則'])
         s = scoreboard.summarise(trades)
         self.assertEqual((s['trades'], s['wins'], s['losses'], s['win_pct']), (2, 1, 1, 50.0))
         self.assertEqual(s['profit_factor'], round(5.0 / 1.0044, 2))

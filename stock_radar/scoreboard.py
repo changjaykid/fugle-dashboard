@@ -33,10 +33,13 @@ FOREX_DB = HOME / 'kid-forex-observer-research-20260926/.forex-runtime/.runtime/
 RECENT = 8
 # The user reads no English: every instrument and rule by its Chinese name.
 NAMES = {'BTCUSDT': '比特幣', 'ETHUSDT': '以太幣', 'BNBUSDT': '幣安幣', 'SOLUSDT': '索拉納', 'XRPUSDT': '瑞波幣',
+         'ADAUSDT': '艾達幣', 'DOGEUSDT': '狗狗幣', 'AVAXUSDT': '雪崩幣', 'LINKUSDT': '鏈結幣', 'LTCUSDT': '萊特幣',
          'XAUUSD.s': '黃金', 'XAGUSD.s': '白銀', 'EURUSD.s': '歐元', 'GBPUSD.s': '英鎊', 'AUDUSD.s': '澳幣',
          'NZDUSD.s': '紐幣', 'USDCAD.s': '加幣', 'USDCHF.s': '瑞郎', 'USDJPY.s': '日圓',
          'NASUSD.s': '那斯達克', 'U30USD.s': '道瓊', '225JPY.s': '日經 225', 'D30EUR.s': '德國 DAX'}
-RULES = {'PB_EMA_CROSS_V1': '均線交叉', 'PB_BAND_DIP_V1': '布林下緣回檔'}
+RULES = {'PB_EMA_CROSS_V1': '均線交叉', 'PB_BAND_DIP_V1': '布林下緣回檔', 'PB_UP_BREAKOUT_V1': '4 小時突破'}
+# A Crypto result names its system by version (bounce-h4-v1); one with no name is the 5-minute rules'.
+CRYPTO_RULES = {'breakout-d1': '日線突破', 'breakout-h4': '4 小時突破', 'bounce-short': '反彈放空', 'bounce-h4': '4 小時反彈放空'}
 
 
 def _read_only(path):
@@ -48,6 +51,12 @@ def _read_only(path):
 
 def _tables(db):
     return {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+
+
+def _crypto_rule(strategy):
+    if not strategy:
+        return '主規則'
+    return next((name for system, name in CRYPTO_RULES.items() if strategy.startswith(system)), '其他規則')
 
 
 # --- each agent's trades: [{'day', 'symbol', 'side', 'net', 'r'}] oldest first ---------------------------
@@ -67,7 +76,7 @@ def crypto_trades(path=CRYPTO_DB):
             out.append({'day': datetime.fromtimestamp(at_ms / 1000, TW).date().isoformat(),
                         'symbol': NAMES.get(t.get('symbol'), t.get('symbol')),
                         'side': None if not (entry and stop) else ('空' if stop > entry else '多'),
-                        'kind': '日線突破' if t.get('strategy') else '主規則',
+                        'kind': _crypto_rule(t.get('strategy')),
                         'net': round(t['net_pnl'], 4),
                         'r': round(t['net_pnl'] / risk, 2) if risk else None})
         return out
