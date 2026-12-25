@@ -174,36 +174,6 @@ class TestSyncRisk(CliTestBase):
         self.run_cli('sync-risk')
 
 
-class TestExport(CliTestBase):
-    """The page payload: the scan, the account and data health -- nothing else."""
-
-    def export(self, mode='simulation'):
-        out_path = Path(self.tmpdir) / 'radar.json'
-        self.run_cli('export', '--out', str(out_path), '--mode', mode,
-                     '--crypto-db', str(Path(self.tmpdir) / 'none'), '--forex-db', str(Path(self.tmpdir) / 'none'))
-        return json.loads(out_path.read_text())
-
-    def test_an_empty_database_exports_no_scan_and_says_the_data_is_missing(self):
-        data = self.export()
-        self.assertEqual(set(data), {'schema_version', 'mode', 'generated_at', 'market_date', 'health', 'agents', 'paper', 'scan'})
-        self.assertIsNone(data['scan']);self.assertIsNone(data['paper'])
-        health = {h['name']: h['status'] for h in data['health']}
-        self.assertEqual(health, {'交易日曆': 'blocked', '公開收盤': 'blocked'})
-
-    def test_the_scan_and_the_public_close_reach_the_page(self):
-        store = Store(self.db_path)
-        try:
-            store.set_meta('trading_calendar', {'roc_years': [datetime.now(TW).year - 1911], 'closed_dates': {}})
-            store.set_meta('public_close_sync', {'at': '2026-10-20T14:30:00+08:00', 'count': 1})
-            store.set_meta('daily_scan', {'version': 'swing-v1', 'day': '2026-10-20', 'market_open': True,
-                                          'candidates': [], 'held_back': [], 'near': [], 'tally': {}})
-        finally:
-            store.close()
-        data = self.export()
-        self.assertEqual(data['scan']['version'], 'swing-v1')
-        self.assertEqual([h['name'] for h in data['health']], ['公開收盤'])
-
-
 class TestOutbox(CliTestBase):
     NOW = datetime(2026, 9, 29, 8, 55, tzinfo=TW)
 

@@ -44,11 +44,6 @@ class MarketTests(unittest.TestCase):
  def test_missing_report_for_a_trading_day_is_retried_not_marked_closed(self):
   http=Http({'20260917'});failed=market.sync(self.s,datetime(2026,9,18,17,tzinfo=TW),http,pause=0,keep={'prices':1,'ratios':0,'flows':0})
   self.assertIn('prices:2026-09-18',failed);self.assertNotIn('2026-09-18',market.stored(self.s,'closed'))
- def test_liquidity_counts_missing_sessions_as_zero(self):
-  prices=[('d1',{'A':[1,1,1,1,3000]}),('d2',{'A':[1,1,1,1,1000],'B':[1,1,1,1,500]})]
-  self.assertEqual(market.liquidity(prices,days=2),{'A':2000.0,'B':250.0})
-
-class Breaks(unittest.TestCase):
  def table(self,closes):return [(f'd{k}',{'A':[c,c,c,c,1000]} if c else {}) for k,c in enumerate(closes)]
  def test_a_capital_reduction_over_a_halt_is_not_a_gain(self):
   prices=self.table([10,10]+[None]*7+[14,14])

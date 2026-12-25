@@ -1,60 +1,54 @@
-"""Intraday re-check of the orders and positions the rules hold. No LLM.
+"""Intraday re-check of the stops the accounts hold. No LLM.
 
 During the session TWSE's free feed carries real traded prices, so this runs on mis.twse.com.tw and never
-spends Fugle quota or tokens. It watches exactly two things, both set by swing.py and both visible on the
-page and in the pre-open message: a resting order's limit being reached, and a held position falling
-through its stop. Nothing else -- the valuation band no longer speaks to the user, and a second set of
-levels arriving at lunchtime would be a second set of rules. Nothing new means no message.
+spends Fugle quota or tokens. It watches one thing: a held name falling through its stop (revenue_book.STOP).
+Nothing new means no message.
 """
 import argparse,json
 from datetime import datetime
 from pathlib import Path
 from .domain import TW,positive
 from .store import Store
-from . import paper
-
-LABELS={'stop_hit':'跌破停損','reached_entry':'掛單價到了'}
+from . import revenue_book
 
 def watched(s):
-    """{symbol: (kind, level, name)}: every resting limit and every held position's stop."""
+    """{symbol: (stop, name)}: every holding that is not already being sold at today's open."""
     out={}
-    scan=s.meta('daily_scan') or {}
-    for o in list((s.meta('paper_runner') or {}).get('orders') or [])+list(scan.get('candidates') or []):
-        out.setdefault(o['symbol'],('reached_entry',o['limit'],o['name']))
-    book=paper.Book.load(s)
-    for sym,p in (book.positions if book else {}).items():
-        if p.get('stop'):out[sym]=('stop_hit',p['stop'],p.get('name') or sym)
+    for account in revenue_book.ACCOUNTS:
+        book=revenue_book.load_book(s,account)
+        leaving={x['symbol'] for x in (revenue_book.orders(s,account) or {}).get('sells',[])}
+        for sym,p in (book.positions if book else {}).items():
+            if sym not in leaving:out[sym]=(p['stop'],p['name'])
     return out
 
-def watched_symbols(s):
-    return list(watched(s))
+def quoted(s):
+    """What the pre-open quotes are fetched for: today's buys on a rebalance morning, else the holdings."""
+    buys=[p['symbol'] for a in revenue_book.ACCOUNTS for p in (revenue_book.orders(s,a) or {}).get('buys',[])]
+    return buys or list(watched(s))
 
 def state(s,quotes):
     events=[]
-    for sym,(kind,level,name) in watched(s).items():
+    for sym,(stop,name) in watched(s).items():
         price=positive((quotes.get(sym) or {}).get('price'))
-        if price and price<=level:
-            events.append({'kind':kind,'symbol':sym,'name':name,'price':price,'level':level})
+        if price and price<=stop:events.append({'symbol':sym,'name':name,'price':price,'stop':stop})
     return events
 
 def new_events(s,events,now):
     """At most one intraday message a day, carrying everything worth acting on at that moment."""
     seen=s.meta('intraday_seen') or {};today=str(now.date())
     if seen.get(today) or not events:return []
-    s.set_meta('intraday_seen',{today:sorted({f"{e['kind']}:{e['symbol']}" for e in events})})
+    s.set_meta('intraday_seen',{today:sorted(e['symbol'] for e in events)})
     return events
 
 def text(events,now):
-    lines=[f"【股票 模擬】盤中 {now:%H:%M}"]
-    for e in sorted(events,key=lambda e:e['kind'],reverse=True):
-        lines.append(f"・{e['name']} {e['symbol']} {LABELS[e['kind']]}（現價 {e['price']:g}，{'掛單' if e['kind']=='reached_entry' else '停損'} {e['level']:g}）")
-    return '\n'.join(lines)
+    return '\n'.join([f"【股票 模擬】盤中 {now:%H:%M}"]+[
+        f"・{e['name']} {e['symbol']} 跌破停損（現價 {e['price']:g}，停損 {e['stop']:g}）" for e in events])
 
 def run(s,now,send=False,fetch=None):
     from .calendar import is_trading_day
     if not is_trading_day(now.date(),s.meta('trading_calendar') or {}):return {'status':'closed'}
-    symbols=watched_symbols(s)
-    if not symbols:return {'status':'no_candidates'}
+    symbols=list(watched(s))
+    if not symbols:return {'status':'nothing_held'}
     if fetch is None:
         from .quotes import fetch_quotes
         by_symbol={i['symbol']:i for i in s.instruments()}

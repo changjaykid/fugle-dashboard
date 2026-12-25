@@ -8,7 +8,7 @@ curve. Each agent keeps its own record and this only reads it:
           (`execution_events`, kind 'settled'), with the net the exchange reported after fees.
   Forex   the EBC MT5 Demo. Every agent order that closed: its closing deals (profit, commission,
           swap) joined to the order that opened it, as the weekly review counts them.
-  Stock   the paper accounts in this database: the swing account and the revenue accounts.
+  Stock   the paper accounts in this database (revenue_book). Their curve is each evening's worth.
 
 The other agents' databases are opened read-only (SQLite mode=ro) and never written. A database that is
 missing or unreadable is reported as such on the page, never as an agent with no trades.
@@ -113,8 +113,7 @@ def forex_trades(path=FOREX_DB):
 
 def book_trades(book):
     return sorted(({'day': c.get('exit_day'), 'symbol': f"{c.get('name') or ''} {c['symbol']}".strip(),
-                    'side': '多', 'kind': {'stop': '停損', 'target': '獲利出場', 'time': '時間到',
-                                           'rebalance': '換股'}.get(c.get('exit_reason'), c.get('exit_reason')),
+                    'side': '多', 'kind': paper.EXITS.get(c['exit_reason'], c['exit_reason']),
                     'net': c.get('profit'), 'r': None, 'pct': c.get('return_pct')}
                    for c in book.closed if c.get('profit') is not None), key=lambda t: t['day'] or '')
 
@@ -162,22 +161,32 @@ def _agent(key, name, money, unit, read, capital=None, extra=None):
     return {**row, 'status': 'ok', **summarise(trades, capital), **(extra or {})}
 
 
-def _paper(store, key, name, load):
-    book = load(store)
+def worth(curve, start):
+    """An account's evenings as the page draws them: what it was ahead or behind by, and the deepest fall from a high."""
+    peak, fall = start, 0.0
+    for _, value, _ in curve:
+        peak = max(peak, value)
+        fall = max(fall, peak - value)
+    return {'curve': [[day, round(value - start, 2)] for day, value, _ in curve], 'max_drawdown': round(fall, 2),
+            'max_drawdown_pct': round(fall / start * 100, 1)}
+
+
+def _paper(store, account):
+    key, name = account.key, '台股' + account.name.removesuffix('帳戶')
+    book = revenue_book.load_book(store, account)
     if not book:
         return {'key': key, 'name': name, 'money': '模擬', 'unit': '元', 'status': 'not_started'}
     f = paper.performance(book)
     return _agent(key, name, '模擬', '元', lambda: book_trades(book), f['starting_cash'],
                   {'equity': f['net_equity'], 'starting': f['starting_cash'],
                    'return_pct': f['total_return_pct'], 'open_positions': f['open_positions'],
-                   'started_day': book.started_day})
+                   'started_day': book.started_day,
+                   **worth(store.meta(account.meta('curve')) or [], book.starting_cash)})
 
 
 def build(store, crypto_db=CRYPTO_DB, forex_db=FOREX_DB):
     return [
         _agent('crypto', '幣安合約', '真錢', 'USDT', lambda: crypto_trades(crypto_db)),
         _agent('forex', '外匯', '模擬帳戶', '美元', lambda: forex_trades(forex_db)),
-        _paper(store, 'swing', '台股波段', paper.Book.load),
-        *(_paper(store, a.key, '台股' + a.name.removesuffix('帳戶'), lambda s, a=a: revenue_book.load_book(s, a))
-          for a in revenue_book.ACCOUNTS),
+        *(_paper(store, account) for account in revenue_book.ACCOUNTS),
     ]

@@ -1,13 +1,12 @@
 #!/usr/bin/env python3
-"""Stock Radar CLI: the data syncs the scan runs on, the page export, and backups.
+"""Stock Radar CLI: the data syncs the accounts run on, the page export, and backups.
 
-All commands operate on the SQLite Store. The scan (daily_scan / swing.py) decides what is ordered;
+All commands operate on the SQLite Store. revenue_book.py decides what is bought and sold;
 this module only fetches what it reads and publishes what it decided.
 
 Usage:
   python3 -m stock_radar.cli sync-universe [--db PATH]
   python3 -m stock_radar.cli sync-quotes [--db PATH] [--source mis|fugle] [--candidates|--symbols A,B]
-  python3 -m stock_radar.cli sync-financials [--db PATH]
   python3 -m stock_radar.cli sync-calendar [--db PATH]
   python3 -m stock_radar.cli sync-risk [--db PATH]
   python3 -m stock_radar.cli export --out PATH [--db PATH] [--mode live|simulation]
@@ -25,18 +24,16 @@ from datetime import datetime
 from pathlib import Path
 
 from .domain import TW
-from . import strategy, swing
 from .store import Store, atomic_json, normalize_iso, dumps
 from .universe import build_universe, equity_universe
 from .quotes import fetch_quotes
 from .fugle import fetch_quotes as fetch_fugle_quotes, FugleClient
-from .financials import fetch_quarterly_income_general, fetch_monthly_revenue, fetch_pe_yield_pb
 from .calendar import fetch_holiday_schedule
 from .risk import build_risk_facts
 from .runtime import single_flight_lock, LockBusyError
 from .discord import send_message
 from .export import build
-from . import scoreboard
+from . import revenue_book, scoreboard
 
 # DEMO_DB: the default SQLite path used when --db is omitted. This lives
 # INSIDE the git worktree (.gitignore'd, never committed) and exists
@@ -54,16 +51,12 @@ from . import scoreboard
 DEMO_DB = Path(__file__).parent.parent / 'stock_radar.db'
 DEFAULT_DB = DEMO_DB  # kept as the argparse default so existing dev/test invocations are unaffected
 # Fugle publishes no free-tier quota, so real-time quotes are never fetched for the full market (2,000+
-# symbols, two calls each): only for what the rule holds (--candidates), unless
+# symbols, two calls each): only for what the accounts buy or hold (--candidates), unless
 # --allow-full-market-fugle is passed. The full market's closes come from public exchange data.
-# The cap is what the rule can hold at once: every position plus every resting order (swing places up
-# to `picks` orders a session, each resting `order_days` sessions). The 30 it replaced was a guess at an
-# undocumented free-tier quota, and on 2026-10-20 the 08:50 sync refused 32 candidates -- 26 orders and
-# 6 holdings -- so no pre-open message went out. The quota is protected by pace rather than count:
-# FugleClient spaces requests 1.1s apart (a ticker and a quote call per symbol, about 54 a minute), so
-# the full 70 is about two and a half minutes per sync.
-FUGLE_CANDIDATE_CAP = (strategy.SETTINGS['max_positions']
-                       + swing.SETTINGS['picks'] * swing.SETTINGS['order_days'])
+# The cap is the most the accounts can buy, or hold, at once. The quota is protected by pace rather than count:
+# FugleClient spaces requests 1.1s apart (a ticker and a quote call per symbol, about 54 a minute), so the full 80 is
+# about three minutes, inside the 08:50 job's five.
+FUGLE_CANDIDATE_CAP = revenue_book.TOP * len(revenue_book.ACCOUNTS)
 FUGLE_LOCK_PATH = Path(__file__).parent.parent / '_state' / 'fugle_sync.lock'
 # Recommended production runtime path: outside any git worktree, inside
 # the durable OpenClaw workspace root (survives worktree add/remove and is
@@ -111,10 +104,10 @@ def cmd_sync_quotes(args):
             wanted={x.strip() for x in args.symbols.split(',') if x.strip()}
             instruments=[i for i in instruments if i['symbol'] in wanted]
         if args.candidates:
-            # What the rules are acting on: tonight's orders and what the account holds (intraday.watched),
-            # so the pre-open message can check each limit and stop against the trial price.
-            from .intraday import watched_symbols
-            wanted = watched_symbols(store)
+            # What the accounts act on this morning, so the pre-open message can check each limit or stop
+            # against the trial price.
+            from .intraday import quoted
+            wanted = quoted(store)
             by_symbol = {i['symbol']: i for i in instruments}
             instruments = [by_symbol[s] for s in wanted if s in by_symbol]
         if not instruments:
@@ -130,16 +123,16 @@ def cmd_sync_quotes(args):
             if len(instruments) > FUGLE_CANDIDATE_CAP and not args.allow_full_market_fugle:
                 # See FUGLE_CANDIDATE_CAP's module-level comment: Fugle's
                 # free-tier quota is undocumented, so real-time Fugle usage
-                # stays scoped to what the rule holds (--candidates)
+                # stays scoped to what the accounts buy or hold (--candidates)
                 # unless the operator explicitly overrides. This must NOT be
                 # silently downgraded to a partial fetch -- fail loudly so a
                 # cron job misconfiguration is visible in its run log, not
                 # discovered later as "why did we only get some quotes".
                 raise SystemExit(
                     f'--source fugle requested for {len(instruments)} instruments, above the '
-                    f'{FUGLE_CANDIDATE_CAP}-symbol candidate cap (the most positions plus resting '
-                    f'orders the rule can hold; see FUGLE_CANDIDATE_CAP comment in cli.py). Use '
-                    f'--candidates to scope to what the rule holds, or pass '
+                    f'{FUGLE_CANDIDATE_CAP}-symbol candidate cap (the most the accounts '
+                    f'can hold; see FUGLE_CANDIDATE_CAP comment in cli.py). Use '
+                    f'--candidates to scope to what the accounts buy or hold, or pass '
                     f'--allow-full-market-fugle if you have confirmed your plan can handle this.'
                 )
             try:
@@ -268,27 +261,6 @@ def cmd_sync_risk(args):
         store.close()
 
 
-def cmd_sync_financials(args):
-    store = Store(args.db)
-    try:
-        income = fetch_quarterly_income_general()
-        revenue = fetch_monthly_revenue()
-        pe = fetch_pe_yield_pb()
-        n = 0
-        for symbol in set(income) | set(revenue) | set(pe):
-            payload = {
-                'income': income.get(symbol), 'revenue': revenue.get(symbol),
-                'valuation_ratios': pe.get(symbol), 'fetched_at': datetime.now(TW).isoformat(),
-            }
-            store.set_fact(symbol, 'financials', payload)
-            n += 1
-        store.set_meta('last_financials_sync', {'at': datetime.now(TW).isoformat(), 'count': n})
-        print(f'financials synced for {n} TSE symbols (income={len(income)}, revenue={len(revenue)}, pe/pb/yield={len(pe)})')
-        print('NOTE: OTC financials not covered by these endpoints (documented gap in financials.py)')
-    finally:
-        store.close()
-
-
 def _reject_demo_db_for_live(db_path: Path, mode: str) -> None:
     """A --mode live export must never run against DEMO_DB (the git-
     worktree-local dev/test SQLite file, .gitignore'd and disposable).
@@ -311,14 +283,14 @@ def _reject_demo_db_for_live(db_path: Path, mode: str) -> None:
 
 
 def cmd_export(args):
-    """What the page shows: the scan, the account and the health of the data they were built from."""
+    """What the page shows (export.py)."""
     _reject_demo_db_for_live(args.db, args.mode)
     store = Store(args.db)
     try:
         out = build(store, datetime.now(TW), mode=args.mode, crypto_db=args.crypto_db, forex_db=args.forex_db)
         atomic_json(args.out, out)
-        print(f"exported to {args.out} (mode={args.mode}, scan={'yes' if out['scan'] else 'none'}, "
-              f"account={'yes' if out['paper'] else 'none'})")
+        print(f"exported to {args.out} (mode={args.mode}, "
+              f"accounts={len(out['paper']['accounts']) if out['paper'] else 0})")
     finally:
         store.close()
 
@@ -409,7 +381,7 @@ def main(argv=None):
     sub.add_parser('sync-universe').set_defaults(func=cmd_sync_universe)
 
     p = sub.add_parser('sync-quotes')
-    p.add_argument('--candidates', action='store_true', help="quote what the rule holds: tonight's orders and the account's positions")
+    p.add_argument('--candidates', action='store_true', help="quote today's buys, or on any other day the accounts' holdings")
     p.add_argument('--symbols', help='comma-separated symbols to quote')
     p.add_argument('--source', choices=['mis', 'fugle'], default='mis',
                    help='mis.twse.com.tw (default, no key, no reliable trial flag) or fugle (real lastTrial/lastTrade split, needs a working API key)')
@@ -419,7 +391,6 @@ def main(argv=None):
                    help=f'Override the {FUGLE_CANDIDATE_CAP}-symbol Fugle candidate cap (what the rule can hold at once; use only with a confirmed plan)')
     p.set_defaults(func=cmd_sync_quotes)
 
-    sub.add_parser('sync-financials').set_defaults(func=cmd_sync_financials)
     sub.add_parser('sync-risk').set_defaults(func=cmd_sync_risk)
     sub.add_parser('sync-calendar', help='Refresh the TWSE trading-day calendar (holidaySchedule OpenAPI)').set_defaults(func=cmd_sync_calendar)
 

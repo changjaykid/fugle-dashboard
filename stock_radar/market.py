@@ -19,16 +19,13 @@ PARAMS={'prices':{'type':'ALLBUT0999'},'ratios':{'selectType':'ALL'},'flows':{'s
 # 250 days covered 2026-03 to 09, in which 0050 returned 47% and the median liquid stock 13%. Momentum
 # wins in a trend and value loses in one, so a factor measured only there has been measured once.
 # sync() deletes everything past these counts, so lowering them throws history away.
-# What this does NOT change: production still reads only the recent window it needs (SCAN_DAYS), so the
-# nightly scan does not get slower as the archive grows.
-# flows joins prices and ratios at full depth: Strategy v1 scores institutional flow at 15 of 100
-# points, and ten days cannot be backtested against anything.
+# Production reads only the recent window it needs, so the jobs do not get slower as the archive grows.
+# No live rule reads flows; they are kept for research, which cannot test a rule on days nobody stored.
 KEEP={'prices':2200,'ratios':2200,'flows':2200,'otc':2200}
-# The window the live pipeline reads. A year of ratios is what valuation_engine's median needs, plus
-# slack for missed sessions; research loads the whole archive instead by passing no limit.
+# What the evening's settlement reads: a year, so that a host asleep for months still settles every day.
 SCAN_DAYS=270
 HEADERS={'User-Agent':'Mozilla/5.0 (compatible; StockRadar/1.0)'}
-LIQUIDITY_LOTS=1000;LIQUIDITY_DAYS=20;PAUSE=2.5;LOOKBACK_DAYS=420
+PAUSE=2.5;LOOKBACK_DAYS=420
 
 def query(kind,d):
     return {'response':'json','date':d.strftime('%Y/%m/%d' if kind=='otc' else '%Y%m%d'),**PARAMS[kind]}
@@ -178,13 +175,6 @@ def split_adjust(prices):
 def corporate_actions(prices):
     """{symbol: [(day, ratio)]} for every break split_adjust would remove."""
     return {sym:[(prices[k][0],round(ratio,4)) for k,ratio in rows] for sym,rows in _breaks(prices).items()}
-
-def liquidity(prices,days=LIQUIDITY_DAYS):
-    """Average daily lots over the last `days` sessions; a session without trades counts as zero."""
-    recent=prices[-days:];out={}
-    for _,rows in recent:
-        for sym,r in rows.items():out[sym]=out.get(sym,0)+r[4]
-    return {sym:round(v/len(recent),1) for sym,v in out.items()} if recent else {}
 
 def main():
     p=argparse.ArgumentParser();p.add_argument('--db',type=Path,required=True);a=p.parse_args()

@@ -5,7 +5,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from stock_radar import paper, scoreboard
+from stock_radar import paper, revenue_book, scoreboard
 from stock_radar.store import Store
 
 
@@ -80,24 +80,24 @@ class Scoreboard(unittest.TestCase):
         self.assertEqual(rows['crypto']['status'], 'error')
         self.assertEqual(rows['crypto']['detail'], '找不到這個交易助理的紀錄檔')
         self.assertEqual(rows['forex']['trades'], 2)
-        self.assertEqual(rows['swing']['status'], 'not_started')
+        self.assertEqual([k for k in rows], ['crypto', 'forex', 'revenue', 'otc_revenue'])
         self.assertEqual(rows['revenue']['status'], 'not_started')
 
-    def test_a_paper_account_reports_equity_and_return_per_trade(self):
+    def test_a_paper_account_reports_its_worth_every_evening(self):
         store = Store(self.dir / 'p.db')
         self.addCleanup(store.close)
         book = paper.Book(100000, started_day='2026-11-02')
-        book.buy('2330', '台積電', 'stock', 100, 500, '2026-11-02', '2026-11-02T13:30:00+08:00', plan={'stop': 450})
-        book.sell('2330', 550, '2026-11-10', '2026-11-10T13:30:00+08:00', 'target')
-        book.save(store)
-        store.set_meta('paper_runner', {'last_day': '2026-11-10'})
-        swing = {a['key']: a for a in scoreboard.build(store, self.dir / 'x', self.dir / 'y')}['swing']
-        self.assertEqual((swing['status'], swing['trades'], swing['wins']), ('ok', 1, 1))
-        self.assertGreater(swing['avg_pct'], 9)
-        self.assertEqual(swing['recent'][0]['symbol'], '台積電 2330')
-        self.assertEqual(swing['recent'][0]['kind'], '獲利出場')
-        self.assertGreater(swing['equity'], 100000)
-        self.assertEqual(swing['curve'], [['2026-11-10', swing['net']]])
+        book.buy('2330', '台積電', 'stock', 100, 500, '2026-11-02', '2026-11-02T13:30:00+08:00', plan={'stop': 300})
+        book.sell('2330', 550, '2026-11-10', '2026-11-10T13:30:00+08:00', 'rebalance')
+        revenue_book.save_book(store, book, revenue_book.LISTED)
+        store.set_meta('revenue_curve', [['2026-11-02', 100000, None], ['2026-11-03', 103000, None], ['2026-11-04', 99000, None],
+                                         ['2026-11-10', 104700, None]])
+        row = {a['key']: a for a in scoreboard.build(store, self.dir / 'x', self.dir / 'y')}['revenue']
+        self.assertEqual((row['status'], row['name'], row['trades'], row['wins']), ('ok', '台股上市營收', 1, 1))
+        self.assertGreater(row['avg_pct'], 9)
+        self.assertEqual((row['recent'][0]['symbol'], row['recent'][0]['kind']), ('台積電 2330', '換股'))
+        self.assertGreater(row['equity'], 100000)
+        self.assertEqual((row['curve'][-1], row['max_drawdown'], row['max_drawdown_pct']), (['2026-11-10', 4700], 4000, 4.0))
 
 
 if __name__ == '__main__':

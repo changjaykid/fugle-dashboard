@@ -1,15 +1,12 @@
-"""Daily risk gate: the `risk` fact the scan reads (daily_scan -> swing) so a halted or disposition-listed
-symbol is never ordered. It only reports what TWSE publishes; it never relaxes the gate.
+"""The `risk` fact: who is halted or under disposition today, shown beside a name on the page (export.py).
 
 Sources (all TWSE OpenAPI, TSE only -- OTC halted/disposition lists are a
-documented open gap, same limitation as financials.py):
+documented open gap):
   https://openapi.twse.com.tw/v1/exchangeReport/TWTAWU   (暫停交易證券)
   https://openapi.twse.com.tw/v1/announcement/punish     (處置股票, with 處置期間)
 
-V1 does NOT attempt to detect 全額交割 (full-cash-delivery) or "投資論述
-失效" (thesis invalidated) automatically -- no free machine-readable TWSE
-feed for the former was found, and the latter is inherently a human
-research judgment. Both remain open gaps, explicitly not guessed at.
+It does not detect 全額交割 (full-cash-delivery): no free machine-readable
+TWSE feed for it was found.
 """
 from __future__ import annotations
 
@@ -89,17 +86,9 @@ def fetch_disposition_symbols(*, session=None, timeout=15, today=None) -> dict[s
 def build_risk_facts(instruments: Iterable[dict], *, session=None, now=None) -> dict[str, dict]:
     """Returns {symbol: risk_fact} for every TSE instrument passed in.
 
-    `cleared` means "today's automated check actually ran for this symbol",
-    NOT "no problems found" -- swing.judge() refuses a symbol unless
-    cleared is True and `events` is empty. So a
-    halted/disposed symbol still gets cleared=True (the check ran) with its
-    problem listed in `events`, which is what actually blocks it downstream.
-
-    OTC instruments get cleared=False (the check genuinely did NOT run --
-    no OTC halted/disposition data source exists in V1) rather than
-    cleared=True with a fabricated 'no events' result. This correctly keeps
-    OTC symbols blocked via the '尚未完成當日檢查' path, distinct from a TSE
-    symbol that was checked and found clean.
+    `cleared` means "today's check ran for this symbol", NOT "no problems found": a halted or disposed symbol has
+    cleared=True with its problem in `events`. OTC instruments get cleared=False, because no list is read for that
+    market, rather than a fabricated 'no events'.
 
     A network failure on either source aborts the whole batch (raises)
     rather than clearing risk for symbols we could not actually check --
@@ -115,7 +104,7 @@ def build_risk_facts(instruments: Iterable[dict], *, session=None, now=None) -> 
         if inst.get('market') != 'TSE':
             out[symbol] = {
                 'cleared': False, 'checked_at': checked_at,
-                'events': ['OTC 尚無停牌/處置資料源，V1 不予放行'],
+                'events': ['上櫃沒有停牌／處置資料'],
             }
             continue
         events = []

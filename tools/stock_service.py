@@ -10,7 +10,7 @@ def run(args,cwd=R):
     p=subprocess.run(args,cwd=cwd,capture_output=True,text=True,timeout=300)
     if p.returncode:
         import re
-        operations={'sync-quotes','export','sync-universe','sync-calendar','sync-financials','sync-risk','backup'}
+        operations={'sync-quotes','export','sync-universe','sync-calendar','sync-risk','backup'}
         step=next((a for a in args if a in operations),'other')
         # Preserve diagnostic categories, never stderr bodies, args, tokens or URLs.
         # Dotted too: requests.exceptions.ConnectionError was read as nothing, so the morning of
@@ -51,8 +51,8 @@ def secondary(args,step,attempts=1):
         print(json.dumps({'status':'secondary_failed','step':step,'error_type':type(e).__name__}),file=sys.stderr,flush=True)
 
 # What a failed step is called to the user.
-STEPS={'close_review':'收盤報告','journal evaluate':'決策紀錄','journal record':'決策紀錄','paper_runner':'波段帳戶結算',
-       'profile':'公司資料','revenue plan':'營收選股','revenue_book':'營收帳戶結算','strategy_review':'規則檢討'}
+STEPS={'close_review':'收盤報告','profile':'公司資料','revenue plan':'選股','revenue sync':'月營收資料',
+       'revenue_book':'帳戶結算','sync-quotes':'開盤前報價','sync-risk':'停牌與處置名單'}
 
 def alert(text):
     # A silent morning looks like "nothing to buy"; say plainly that the system failed instead.
@@ -71,8 +71,8 @@ def main():
     p=argparse.ArgumentParser();p.add_argument('task',choices=['refresh','notify','recheck','close','weekly','outlook','intraday']);p.add_argument('--manual',action='store_true');a=p.parse_args();now=datetime.datetime.now(ZoneInfo('Asia/Taipei'))
     # launchd can catch up a calendar event after wake: do not send a late morning report.
     if not a.manual:
-        # close at 18:00: TWSE publishes the daily P/E file (BWIBBU_d) after 16:30, so an earlier run
-        # skips most symbols. Keep this in sync with local.kid.stock.close.plist.
+        # close at 18:00: TWSE publishes the daily P/E file (BWIBBU_d) after 16:30. Keep this in
+        # sync with local.kid.stock.close.plist.
         # intraday runs at several points; every other task has one scheduled minute.
         windows={'refresh':[390],'notify':[530],'recheck':[535],'close':[1080],'weekly':[600],'outlook':[1200],
                  'intraday':[545,600,660,720,800]}[a.task]
@@ -93,7 +93,7 @@ def main():
     # so it waits. Intraday work is about this minute and must not be made late
     # by waiting, so it still gives up at once -- but it says so either way,
     # because "this run was skipped" is not "there was nothing to do".
-    patient = a.task in ('weekly','outlook','close','refresh')
+    patient = a.task in ('recheck','weekly','outlook','close','refresh')
     with (D/'service.lock').open('w') as lock:
         deadline = time.monotonic() + (180 if patient else 0)
         while True:
@@ -121,17 +121,12 @@ def main():
                     try:cal=_s.meta('trading_calendar')
                     finally:_s.close()
                     if cal and _td(now.date(),cal):
-                        alert(f"【股票】⚠️ {now:%m-%d} 早上的檢查沒有執行，今天有沒有該掛的單還不知道")
+                        alert(f"【股票】⚠️ {now:%m-%d} 早上的檢查沒有執行，今天有沒有要買賣還不知道")
                         from stock_radar.store import atomic_json as _aj;_aj(D/'morning-alert.json',{'date':str(now.date())})
             # Free TWSE quotes during the session: no Fugle quota, no tokens, silent unless something changed.
             print(run([PY,'-m','stock_radar.intraday','--db',str(D/'prod.db'),'--send']).strip())
         elif a.task in ('weekly','outlook'):
             run([PY,'-m','stock_radar.weekend',a.task,'--send'])
-            # One model call a week, on Saturday, to argue about the rules the account traded. It can
-            # only propose: applying a proposal is a human editing swing.SETTINGS.
-            if a.task=='weekly':
-                secondary([PY,'-m','stock_radar.strategy_review','--db',str(D/'prod.db'),'--send'],
-                          'strategy_review')
         elif a.task in ('refresh','close'):
             sys.path.insert(0,str(R))
             from stock_radar.store import Store as _Store
@@ -141,32 +136,19 @@ def main():
             except Exception:trading_today=False
             finally:_s.close()
             for cmd in ['sync-universe','sync-calendar']:resilient(cli+[cmd],cmd)
-            # Quarterly income, monthly revenue and yesterday's ratios: one failed fetch at 06:30 on
-            # 2026-10-30 stopped the risk list, the scan and the publish behind it, for data that was
-            # twelve hours old and still right. The morning's own 30-hour check catches a lasting failure.
-            secondary(cli+['sync-financials'],'sync-financials',attempts=3)
-            resilient(cli+['sync-risk'],'sync-risk')
-            run([PY,'-m','stock_radar.research_brief','--db',str(D/'prod.db'),'--sync-close'])
-            # Full market: add the latest session (a few requests) for the scan.
+            # Who is halted or under disposition: a warning beside a name on the page, not a condition of the rule.
+            secondary(cli+['sync-risk'],'sync-risk',attempts=3)
+            # Full market: add the latest session (a few requests). The accounts are settled on it and the ranking
+            # is made from it, so it is primary.
             run([PY,'-m','stock_radar.market','--db',str(D/'prod.db')])
-            # The scan (swing.py) decides what gets recommended and what the simulated account orders
-            # (2026-10-13). It must run before paper_runner, which reads the scan it writes, and before
-            # the export, which publishes it. Primary, not secondary: a day with no scan is a day the
-            # account must not trade, and that should fail loudly rather than quietly do nothing.
-            run([PY,'-m','stock_radar.daily_scan','--db',str(D/'prod.db')])
-            # The parallel revenue-surprise accounts (revenue_book, 2026-12-16): last month's MOPS tables, and
-            # on the first trading day after the 10th the list it buys at that day's open. The list must be
-            # written by this 06:30 run; one written after the open is never traded.
+            # Last month's revenue from MOPS and, on the first trading day after the 10th, the list bought at that
+            # day's open (revenue_book). One written after the open is never traded; 08:50 tries again.
             secondary([PY,'-m','stock_radar.revenue_book','sync','--db',str(D/'prod.db')],'revenue sync',attempts=3)
             if a.task=='refresh':
                 secondary([PY,'-m','stock_radar.revenue_book','plan','--db',str(D/'prod.db')],'revenue plan')
-            # What each company does, for the page and the morning message (MOPS, cached ninety days).
+            # What each company does, for the page (MOPS, cached ninety days).
             # Secondary: a missing description costs a line of text, not the day.
             secondary([PY,'-m','stock_radar.profile','--db',str(D/'prod.db')],'profile')
-            # Record what it proposed and follow what earlier proposals did. Secondary: a gap in the
-            # journal costs analysis, not the day's report.
-            secondary([PY,'-m','stock_radar.journal','--db',str(D/'prod.db'),'record'],'journal record')
-            secondary([PY,'-m','stock_radar.journal','--db',str(D/'prod.db'),'evaluate'],'journal evaluate')
             # Reviewing a session that already ended would repeat yesterday's report: trading days only.
             if a.task=='close' and trading_today:
                 # A job that never starts is silent, and silence looks exactly like "no opportunities".
@@ -175,19 +157,11 @@ def main():
                 ran=posted.exists() and json.loads(posted.read_text()).get('date')==str(now.date())
                 ran=ran or (told.exists() and json.loads(told.read_text()).get('date')==str(now.date()))
                 if not ran:alert(f"【股票】⚠️ {now:%m-%d} 早上的檢查沒有執行")
-                # The simulated account advances on closing bars, before the review that reports it.
-                # It is secondary: a failure here must not cost the day's review, and the status line
-                # now says when it happened.
-                secondary([PY,'-m','stock_radar.paper_runner','--db',str(D/'prod.db'),
-                           '--out',str(D/'paper-latest.json')],'paper_runner')
+                # The accounts advance on closing bars, before the message that reports them. Secondary: a failure
+                # here must not cost the message, which then says the account is not settled.
                 secondary([PY,'-m','stock_radar.revenue_book','run','--db',str(D/'prod.db'),
                            '--out',str(D/'revenue-latest.json')],'revenue_book')
                 secondary([PY,'-m','stock_radar.close_review','--db',str(D/'prod.db'),'--send'],'close_review')
-                # The research-anchor expiry notice is gone. It reported on the valuation
-                # engine, which decides nothing the account trades or the morning list
-                # shows -- both are the scan -- so a lapsed research price reached the
-                # channel sounding like a trading change when no trading rule had moved.
-                # One set of entry and exit rules speaks to the reader; this was a second.
                 # A secondary step that fails silently makes every number downstream of it stale.
                 if FAILED:
                     seen=D/'secondary-alert.json'
@@ -220,21 +194,23 @@ def main():
             try:
                 cal=s.meta('trading_calendar')
                 if not cal or not is_trading_day(now.date(),cal):return
-                meta=s.meta('last_financials_sync') or {}
-                at=datetime.datetime.fromisoformat(meta.get('at',''))
-                if at>now or now-at>datetime.timedelta(hours=30):raise RuntimeError('Financial refresh is stale')
             finally:s.close()
-            run(cli+['sync-quotes','--source','fugle','--candidates'])
+            if a.task=='notify':
+                # A month hangs on one list: when 06:30 could not write it there is still time before the open.
+                # Both return at once on every other morning.
+                for step in ('sync','plan'):
+                    secondary([PY,'-m','stock_radar.revenue_book',step,'--db',str(D/'prod.db')],'revenue '+step)
+                # Trial prices take up to three minutes for a full list, so they are fetched now and 08:55 only
+                # sends. The list stands without them.
+                secondary(cli+['sync-quotes','--source','fugle','--candidates'],'sync-quotes')
             sent=D/'morning-message.json'
             today=json.loads(sent.read_text()) if sent.exists() else {}
             today=today if today.get('date')==str(now.date()) else {}
-            # The morning list is the scan's orders (swing.py, 2026-10-13): limits at the lower band.
-            args=[PY,'-m','stock_radar.research_brief','--db',str(D/'prod.db'),'--scan-morning',
+            args=[PY,'-m','stock_radar.research_brief','--db',str(D/'prod.db'),'--morning',
                   '--out',str(D/'morning-latest.json'),'--send']
             if today.get('message_id'):args+=['--edit-id',today['message_id']]
-            # One message a day, sent by the 08:55 run: its trial price is the closest to the open.
-            # 08:50 only fetches the quotes so 08:55 has everything ready.
-            if a.task=='recheck' or today.get('message_id'):
+            # One message a day, sent by the 08:55 run.
+            if a.task=='recheck':
                 out=run(args)
                 for line in out.splitlines():
                     try:r=json.loads(line)
@@ -252,9 +228,9 @@ if __name__=='__main__':
         task=sys.argv[1] if len(sys.argv)>1 else '';t=datetime.datetime.now(ZoneInfo('Asia/Taipei'));why=f"{type(e).__name__}: {str(e)[:80]}"
         # Same fields as a success line, so the last line of the log says which run failed and when.
         print(json.dumps({'at':t.isoformat(),'task':task,'status':'failed','error_type':type(e).__name__}),flush=True)
-        what={'notify':'早上的報價更新失敗，08:55 會再試一次',
+        what={'notify':'早上的報價更新失敗，今天的買賣名單不受影響',
               'intraday':'盤中檢查失敗一次，下一輪會再試',
-              'recheck':'早上的檢查失敗，今天有沒有該掛的單還不知道',
+              'recheck':'早上的檢查失敗，今天有沒有要買賣還不知道',
               'refresh':'早上的資料更新失敗，網站停在前一天',
               'close':'收盤資料更新失敗，網站停在前一天',
               'weekly':'週報產生失敗','outlook':'下週計畫產生失敗'}.get(task)

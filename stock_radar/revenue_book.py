@@ -1,48 +1,48 @@
-"""The monthly revenue surprise, traded by two simulated accounts beside the swing account: one in listed (TWSE)
-stocks (user, 2026-12-16), one in over-the-counter (TPEx) stocks (user, 2026-12-25). One set of rules; ACCOUNTS holds
-what differs.
+"""The stock rules: once a month buy the companies whose revenue has just surprised and whose price is near its high.
+Two simulated accounts trade them, one in listed (TWSE) and one in over-the-counter (TPEx) stocks; ACCOUNTS holds what
+differs. Since 2026-12-25 they are the only stock rules: the swing rule (buy a pullback in an uptrend) lost 0.78% a
+trade over 1,368 trades of 2012-2021, years it was not chosen on, and its money was divided between these two.
 
-Taiwan makes every listed company publish last month's revenue by the 10th. Chen & Yu (Review of
-Quantitative Finance and Accounting, 2022) find that prices drift with the revenue surprise. Measured on
-TWSE-listed stocks 2021-10..2026-12 (kidaiagent tools/stock_replay/monthly_revenue.py), net of 1% for each
-name changed, against the equal-weight return of the same liquid universe:
+Taiwan makes every company publish last month's revenue by the 10th, and prices drift with the surprise (Chen & Yu,
+Review of Quantitative Finance and Accounting, 2022). They also drift when the price is close to its 52-week high
+(George & Hwang 2004; Hao, Chu, Ho & Ko 2016 for Taiwan). `ranking` orders the most traded stocks by the two together:
 
-  the surprise, top 40 of the 500 most traded   +0.85% a month before 2024-04, +1.87% after
-  every calendar year ahead; 8 of 9 portfolio and universe sizes ahead in both halves
-  bought one session later than the rebalance open   +0.45% / +1.06%: half of it is on the first day
+  surprise  this month's revenue over the same month last year, minus the mean of that ratio over the previous twelve
+            months, over their standard deviation
+  high      the last close over the highest close of the last 245 sessions, splits removed
+  the place in one ranking plus the place in the other; the lowest sums come first, equal ones the more traded first
 
-The over-the-counter account, replayed by this module on 2012-11..2026-12 (tools/stock_replay/old_rules.py otc), top 40
-of the 300 most traded, fees and tax paid, prices only:
+The first TOP are the target. A name already held is kept while it is still among the first KEEP_RANK, so that the fees
+are paid for a change of opinion and not for a change of three places.
 
-  to 2021-09 (years the rule was not chosen on)  +26% a year against +6% for that universe, largest fall 29%
-  from 2021-10                                   +26% a year against +6%, largest fall 27%
-  behind that universe in one calendar year of fifteen (2018); lost money in 2018 and 2022
+Replayed with this module's own `plan` and `advance`, 0.3% lost on every fill, fees and tax paid, prices only
+(kidaiagent tools/stock_replay/live_accounts.py; the equal-weight universe made 6-7% a year in the same years):
 
-So the timing is the rule. On the first trading day after the 10th the 06:30 refresh fetches last
-month's table from MOPS and ranks the liquid universe (`plan`); the close job of that day sells what fell
-out and buys what came in at that day's open (`run`). A plan written after 09:00 is not traded: it
-could have seen the open, and the month is then sat out rather than entered late.
+                      listed                     over the counter
+  2013-04..2021-09    +27% a year, fall 21%      +35% a year, fall 22%
+  2021-10..2026-12    +25% a year, fall 31%      +28% a year, fall 29%
 
-The surprise: this month's revenue over the same month last year, minus the mean of that ratio over the
-previous twelve months, over their standard deviation (standardised unexpected revenue).
+The surprise alone (until 2026-12-25) made +10% / +25% and +20% / +21%. 2022 lost money in both. About 45 variants were
+looked at with all years in view, so expect less than the table.
 
-Prices on each name (user, 2026-12-17; kidaiagent tools/stock_replay/revenue_levels.py, same data):
-  entry  a limit at the previous close +6%, for the rebalance day only: it fills at the open on 99% of
-         names and only refuses a gap of more than 6%. A pullback limit (1-3% under the close, 1-5 days)
-         was worse in both halves: the names that never pull back are the ones that rise most.
-  stop   under the fill by the account's own `stop`, tested every session; a name stopped stays in cash until the
-         next rebalance. Over the counter 40%: from 10% to none the wider stop earned more before 2021-10, and 40% on
-         was best after it too -- those stocks swing past 15% and come back, so the stop is only for a collapse.
-         Listed 15%, measured with the cap: growth x1.59 / x2.10 against x1.63 / x1.99 held, the worst month -17.2%
-         against -24.7%, the largest drawdown 27.5% against 33%. Fixed targets and trailing exits were worse.
-  exit   a name that falls out of the list is sold at the next rebalance open, as before.
-A split or capital reduction while held restates the position in the new shares (apply_actions), so a
-1:4 split is neither a 75% fall through the stop nor a loss booked at the next rebalance.
+The timing is part of the rule: half of the drift is on the first day. On the first trading day after the 10th the
+06:30 refresh fetches last month's table from MOPS and ranks (`plan`); the close job of that day sells what fell out and
+buys what came in at that day's open (`run`). A plan written after 09:00 is not traded: it could have seen the open, and
+the month is then sat out rather than entered late.
 
-Each account is a `paper.Book` -- the same fees, tax and odd-lot arithmetic as the swing account -- with
-NT$100,000 of its own, kept in metadata so the swing account's tables are not shared. A sale's cash is
-usable the same day: Taiwan settles buys and sells of the same day net at T+2, and a monthly rebalance
-is exactly that. Long only: it falls with the market and is judged against it.
+Prices on each name:
+  entry  a limit at the previous close +6%, for the rebalance day only: it fills at the open on 99% of names and only
+         refuses a gap of more than 6%. Waiting for a pullback was worse in both halves: the names that never pull back
+         are the ones that rise most.
+  stop   40% under the fill, tested every session; a name stopped stays in cash until the next rebalance. These stocks
+         swing past 15% and come back, so the stop is only for a collapse. Listed used 15% until 2026-12-25; 40% earned
+         more there before 2021-10 and as much after.
+  exit   a name that falls out of the ranking is sold at the next rebalance open.
+A split or capital reduction while held restates the position in the new shares (apply_actions), so a 1:4 split is
+neither a 75% fall through the stop nor a loss booked at the next rebalance.
+
+Each account is a `paper.Book` kept in metadata. A sale's cash is usable the same day: Taiwan settles buys and sells of
+the same day net at T+2, and a monthly rebalance is exactly that. Long only: it falls with the market.
 """
 import argparse
 import json
@@ -60,6 +60,9 @@ from . import market, paper
 
 URL = 'https://mopsov.twse.com.tw/nas/t21/{board}/t21sc03_{roc}_{month}_0.html'
 TOP = 40
+KEEP_RANK = 80             # a name held is kept while it is among the first this many
+HIGH_SESSIONS = 245        # the year whose highest close the price is set against
+MIN_CLOSES = 21            # fewer closes than this say nothing about a high
 LIQUIDITY_SESSIONS = 20
 HISTORY = 12
 STARTING_CASH = 100000.0
@@ -67,6 +70,7 @@ KEEP_MONTHS = 15
 DEADLINE_MINUTE = 9 * 60   # a plan must exist before the open it trades at
 SYMBOL = re.compile(r'[1-9]\d{3}')
 ENTRY_CAP = 0.06           # buy limit: the previous close +6%
+STOP = 0.40                # sell when this far under the fill
 THROUGH = 0.999            # a limit not at the open fills only when the low trades 0.1% through it
 
 
@@ -78,14 +82,13 @@ class Account:
     board: str     # MOPS's name for the market
     prices: str    # the kind of market_days it trades on
     liquid: int    # its universe: this many of the most traded
-    stop: float    # sell when this far under the fill
 
     def meta(self, what):
         return f'{self.key}_{what}'
 
 
-LISTED = Account('revenue', '上市營收帳戶', 'revenue-surprise-v2', 'sii', 'prices', 500, .15)
-OTC = Account('otc_revenue', '上櫃營收帳戶', 'revenue-surprise-otc-v1', 'otc', 'otc', 300, .40)
+LISTED = Account('revenue', '上市營收帳戶', 'revenue-strength-v1', 'sii', 'prices', 500)
+OTC = Account('otc_revenue', '上櫃營收帳戶', 'revenue-strength-otc-v1', 'otc', 'otc', 300)
 ACCOUNTS = (LISTED, OTC)
 
 
@@ -153,13 +156,16 @@ def sync(store, now, account, http=None, pause=2.0):
     return {'status': 'ok', 'fetched': got, 'latest': key(*latest)}
 
 
+def growth(months, year, month, symbol):
+    """That month's revenue over the same month a year before, minus one, or None."""
+    row = months.get(key(year, month), {}).get(symbol)
+    return row[0] / row[1] - 1 if row and row[0] > 0 and row[1] > 0 else None
+
+
 def surprise(months, year, month, symbol):
     """Standardised unexpected revenue for one report, or None without twelve clean months before it."""
-    def yoy(y, m):
-        row = months.get(key(y, m), {}).get(symbol)
-        return row[0] / row[1] - 1 if row and row[0] > 0 and row[1] > 0 else None
-    now = yoy(year, month)
-    hist = [yoy(*back(year, month, n)) for n in range(1, HISTORY + 1)]
+    now = growth(months, year, month, symbol)
+    hist = [growth(months, *back(year, month, n), symbol) for n in range(1, HISTORY + 1)]
     if now is None or any(h is None for h in hist):
         return None
     sd = statistics.pstdev(hist)
@@ -185,8 +191,31 @@ def universe(prices, size):
     return ranked[:size]
 
 
+def ranking(prices, months, year, month, size):
+    """The universe in the order it is wanted: [{'symbol', 'sur', 'high', 'sur_place', 'high_place'}]. `prices` as
+    filed, up to the evening before. A company without twelve clean months of revenue is not ranked."""
+    pool = universe(prices, size)
+    adjusted = market.split_adjust(prices[-HIGH_SESSIONS:])
+    rows = []
+    for symbol in pool:
+        value = surprise(months, year, month, symbol)
+        closes = [bar[3] for bar in (table.get(symbol) for _, table in adjusted) if bar and bar[3]]
+        if value is not None and len(closes) >= MIN_CLOSES:
+            rows.append({'symbol': symbol, 'sur': value, 'high': closes[-1] / max(closes)})
+    for field in ('sur', 'high'):
+        for place, row in enumerate(sorted(rows, key=lambda x: -x[field]), 1):
+            row[f'{field}_place'] = place
+    return sorted(rows, key=lambda x: x['sur_place'] + x['high_place'])
+
+
+def choose(ranked, held):
+    """Tonight's target: the names held that are still among the first KEEP_RANK, then the best of the rest."""
+    kept = [r for r in ranked[:KEEP_RANK] if r['symbol'] in held][:TOP]
+    return kept + [r for r in ranked if r['symbol'] not in held][:TOP - len(kept)]
+
+
 def plan(store, now, account):
-    """On a rebalance day before the open: rank and store tonight's target portfolio."""
+    """On a rebalance day before the open: rank and store the target portfolio."""
     schedule = store.meta('trading_calendar')
     today = now.date()
     if not rebalance_day(today, schedule):
@@ -196,41 +225,49 @@ def plan(store, now, account):
         return {'status': 'already_planned', 'day': str(today)}
     if now.hour * 60 + now.minute >= DEADLINE_MINUTE:
         return {'status': 'too_late', 'day': str(today)}
-    since = str(today - timedelta(days=45))
-    prices = [p for p in market.load(store, account.prices, since=since) if p[0] < str(today)]
+    prices = [p for p in market.load(store, account.prices, HIGH_SESSIONS + 1) if p[0] < str(today)]
+    if len(prices) < HIGH_SESSIONS:
+        raise RuntimeError(f'{account.prices} holds only {len(prices)} sessions')
     year, month = back(today.year, today.month, 1)
     months = (store.meta(account.meta('months')) or {}).get('months', {})
     if key(year, month) not in months:
         raise RuntimeError(f'revenue for {key(year, month)} not synced')
-    scored = sorted(((surprise(months, year, month, s), s) for s in universe(prices, account.liquid)),
-                    key=lambda x: (x[0] is not None, x[0] or 0), reverse=True)
-    last = {}
-    for _, table in prices:
-        for sym, bar in table.items():
-            if bar and bar[3]:
-                last[sym] = bar[3]
-    picks = [{'symbol': s, 'sur': round(v, 3), 'close': last[s], 'cap': tick(last[s] * (1 + ENTRY_CAP))}
-             for v, s in scored[:TOP] if v is not None]
-    if len(picks) < TOP:
-        raise RuntimeError(f'only {len(picks)} ranked companies')
+    ranked = ranking(prices, months, year, month, account.liquid)
+    if len(ranked) < KEEP_RANK:
+        raise RuntimeError(f'only {len(ranked)} ranked companies')
+    book = load_book(store, account)
+    held = book.positions if book else {}
     names = {i['symbol']: i.get('name', i['symbol']) for i in store.instruments()}
-    out = {'day': str(today), 'month': key(year, month), 'planned_at': now.isoformat(),
-           'version': account.version, 'picks': picks, 'names': {p['symbol']: names.get(p['symbol'], p['symbol']) for p in picks}}
+    last = {s: bar[3] for _, table in prices[-LIQUIDITY_SESSIONS:] for s, bar in table.items() if bar and bar[3]}
+    picks = [{'symbol': r['symbol'], 'name': names.get(r['symbol'], r['symbol']), 'held': r['symbol'] in held,
+              'close': last[r['symbol']], 'cap': tick(last[r['symbol']] * (1 + ENTRY_CAP)),
+              'sur': round(r['sur'], 3), 'high': round(r['high'], 4),
+              'growth': round(growth(months, year, month, r['symbol']), 4)} for r in choose(ranked, held)]
+    wanted = {p['symbol'] for p in picks}
+    out = {'day': str(today), 'month': key(year, month), 'planned_at': now.isoformat(), 'version': account.version,
+           'budget': round((book.equity() if book else STARTING_CASH) / TOP), 'picks': picks,
+           'sells': [{'symbol': s, 'name': p['name']} for s, p in held.items() if s not in wanted],
+           # Every place, for the week's look at what rose without us (lessons.py).
+           'places': {r['symbol']: [n, r['sur_place'], r['high_place']] for n, r in enumerate(ranked, 1)}}
     store.set_meta(account.meta('plan'), out)
     return {'status': 'planned', **out}
 
 
+# The exchanges' price grid (the same on both): under each bound, the step.
+TICKS = ((10, 0.01), (50, 0.05), (100, 0.1), (500, 0.5), (1000, 1), (float('inf'), 5))
+
+
 def tick(price):
-    """Down to a price the exchange accepts (stock_radar.swing.tick, kept here so the module stands alone)."""
-    from .swing import tick as swing_tick
-    return swing_tick(price)
+    """Down to a price the exchange accepts."""
+    step = next(size for bound, size in TICKS if price < bound)
+    return round(int(price / step + 1e-9) * step, 2)
 
 
 def entry_fill(bar, cap):
     """The rebalance-day buy at limit `cap`: the open if it is at or under the cap, the cap if the low
-    traded through it, else None. A plan without a cap (revenue-surprise-v1) buys at the open."""
+    traded through it, else None."""
     open_, low = bar[0], bar[2]
-    if cap is None or open_ <= cap:
+    if open_ <= cap:
         return open_
     return cap if low is not None and low <= cap * THROUGH else None
 
@@ -257,13 +294,12 @@ def load_book(store, account):
     if not meta:
         return None
     return paper.Book(meta['cash'], starting_cash=meta['starting_cash'], positions=meta['positions'],
-                      pending=meta.get('pending'), trades=meta.get('trades'), closed=meta.get('closed'),
-                      started_day=meta['started_day'])
+                      trades=meta['trades'], closed=meta['closed'], started_day=meta['started_day'])
 
 
 def save_book(store, book, account):
     store.set_meta(account.meta('account'), {
-        'cash': book.cash, 'starting_cash': book.starting_cash, 'positions': book.positions, 'pending': book.pending,
+        'cash': book.cash, 'starting_cash': book.starting_cash, 'positions': book.positions,
         'trades': book.trades, 'closed': book.closed, 'started_day': book.started_day, 'version': account.version})
 
 
@@ -275,7 +311,12 @@ def tradable(plan_, day):
     return plan_ if str(at.date()) == day and at.hour * 60 + at.minute < DEADLINE_MINUTE else None
 
 
-def stops(book, day, bars, actions, symbols, out):
+# What a day did, each a list: `missing` had no open, `refused` opened past the limit, one share of `too_dear` costs
+# more than there was for the name.
+OUTCOMES = ('sold', 'bought', 'kept', 'missing', 'stopped', 'refused', 'too_dear')
+
+
+def stops(book, day, bars, symbols, out):
     for symbol in symbols:
         position = book.positions.get(symbol)
         bar = bars.get(symbol)
@@ -290,53 +331,49 @@ def stops(book, day, bars, actions, symbols, out):
                                'profit': record['profit'], 'return_pct': record['return_pct']})
 
 
-def advance(account, book, day, bars, plan_, names, actions=None):
+def advance(book, day, bars, plan_, actions=None):
     actions = actions or {}
-    out = {'day': day, 'sold': [], 'bought': [], 'kept': [], 'missing': [], 'stopped': [], 'refused': []}
-    book.settle(day)
+    out = {'day': day, **{k: [] for k in OUTCOMES}}
     apply_actions(book, day, actions)
     at = f'{day}T09:00:00+08:00'
-    held_before = None
     if plan_:
         target = [p['symbol'] for p in plan_['picks']]
         for symbol in [s for s in book.positions if s not in target]:
             bar = bars.get(symbol)
             if not (bar and bar[0]):
-                out['missing'].append(symbol)   # no open today: held, sold at the next rebalance
+                out['missing'].append({'symbol': symbol, 'name': book.positions[symbol]['name']})   # held until the next rebalance
                 continue
             record = book.sell(symbol, bar[0], day, at, 'rebalance')
             out['sold'].append({'symbol': symbol, 'name': record['name'], 'profit': record['profit'],
                                 'return_pct': record['return_pct']})
         out['kept'] = [s for s in target if s in book.positions]
         held_before = list(book.positions)
-        stops(book, day, bars, actions, held_before, out)
+        stops(book, day, bars, held_before, out)
         budget = book.equity() / TOP
-        caps = {p['symbol']: p.get('cap') for p in plan_['picks']}
-        for symbol in [s for s in target if s not in book.positions and s not in held_before]:
+        for pick in [p for p in plan_['picks'] if p['symbol'] not in book.positions and p['symbol'] not in held_before]:
+            symbol, name = pick['symbol'], pick['name']
             bar = bars.get(symbol)
             if not (bar and bar[0]):
-                out['missing'].append(symbol)
+                out['missing'].append({'symbol': symbol, 'name': name})
                 continue
-            price = entry_fill(bar, caps.get(symbol))
+            price = entry_fill(bar, pick['cap'])
             if price is None:
-                out['refused'].append({'symbol': symbol, 'name': names.get(symbol, symbol),
-                                       'open': bar[0], 'cap': caps.get(symbol)})
+                out['refused'].append({'symbol': symbol, 'name': name, 'open': bar[0], 'cap': pick['cap']})
                 continue
             # The fee is 0.1425% with a NT$1 floor on an odd-lot order: leave room for both.
             shares = int((min(budget, book.available()) - 25) / (price * 1.0015))
             if shares <= 0:
-                out['missing'].append(symbol)
+                out['too_dear'].append({'symbol': symbol, 'name': name, 'price': price})
                 continue
-            stop = tick(price * (1 - account.stop))
-            book.buy(symbol, names.get(symbol, symbol), 'stock', shares, price, day, at,
-                     plan={'version': plan_['version'], 'month': plan_['month'], 'stop': stop, 'cap': caps.get(symbol),
-                           'sur': next(p['sur'] for p in plan_['picks'] if p['symbol'] == symbol)})
-            out['bought'].append({'symbol': symbol, 'name': names.get(symbol, symbol), 'shares': shares,
-                                  'price': price, 'stop': stop})
+            stop = tick(price * (1 - STOP))
+            book.buy(symbol, name, 'stock', shares, price, day, at,
+                     plan={'version': plan_['version'], 'month': plan_['month'], 'stop': stop, 'cap': pick['cap'],
+                           'sur': pick['sur'], 'high': pick['high'], 'growth': pick['growth']})
+            out['bought'].append({'symbol': symbol, 'name': name, 'shares': shares, 'price': price, 'stop': stop})
         # Bought today: a low under the stop the same day sells it (when it came first cannot be known).
-        stops(book, day, bars, actions, [b['symbol'] for b in out['bought']], out)
+        stops(book, day, bars, [b['symbol'] for b in out['bought']], out)
     else:
-        stops(book, day, bars, actions, list(book.positions), out)
+        stops(book, day, bars, list(book.positions), out)
     out['stale'] = book.mark(bars, day)
     return out
 
@@ -349,9 +386,9 @@ def run(store, now, account):
     last = state.get('last_day')
     if last and last >= today:
         return {'status': 'already_done', 'day': today}
-    raw = market.load(store, account.prices, market.SCAN_DAYS)
-    actions = market.corporate_actions(raw)
-    prices = raw   # as filed: fills and stops are prices the exchange printed; apply_actions restates holdings
+    # As filed: fills and stops are prices the exchange printed; apply_actions restates holdings.
+    prices = market.load(store, account.prices, market.SCAN_DAYS)
+    actions = market.corporate_actions(prices)
     pending = [(d, t) for d, t in prices if (not last or d > last) and d <= today]
     if not last:
         pending = pending[-1:]   # a new account starts on its first evening, not in the stored past
@@ -362,28 +399,28 @@ def run(store, now, account):
     if not pending:
         return {'status': 'no_bars', 'day': today}
     book = load_book(store, account) or paper.Book(STARTING_CASH, started_day=pending[0][0])
-    names = {i['symbol']: i.get('name', i['symbol']) for i in store.instruments()}
     plan_ = store.meta(account.meta('plan')) or {}
-    steps = []
+    steps, curve = [], store.meta(account.meta('curve')) or []
+    # A company that moves to the other exchange while held goes on being priced, stopped and sold there.
+    elsewhere = {d: t for a in ACCOUNTS if a is not account for d, t in market.load(store, a.prices, len(pending) + 1)}
     for day, bars in pending:
+        bars = {**{s: elsewhere[day][s] for s in book.positions if s in elsewhere.get(day, {})}, **bars}
         p = tradable(plan_, day)
         if not p and rebalance_day(date.fromisoformat(day), schedule):
             # No list written before the open: the month is sat out, never entered late.
-            book.settle(day)
             apply_actions(book, day, actions)
-            step = {'day': day, 'sold': [], 'bought': [], 'kept': [], 'missing': [], 'stale': [],
-                    'stopped': [], 'refused': [], 'late_plan': True}
-            stops(book, day, bars, actions, list(book.positions), step)
+            step = {'day': day, **{k: [] for k in OUTCOMES}, 'late_plan': True}
+            stops(book, day, bars, list(book.positions), step)
             book.mark(bars, day)
-            steps.append(step)
-            continue
-        steps.append(advance(account, book, day, bars, p, names, actions))
+        else:
+            step = advance(book, day, bars, p, actions)
+        steps.append(step)
+        # Each evening's worth, and the version that chose its holdings on the day it did.
+        curve.append([day, book.net_equity(), account.version if p else None])
     save_book(store, book, account)
+    store.set_meta(account.meta('curve'), curve)
     store.set_meta(account.meta('runner'), {'at': now.isoformat(), 'last_day': pending[-1][0], 'version': account.version})
-    holdings = [{'symbol': s, 'name': p['name'], 'stop': p.get('stop'), 'entry': p['entry']}
-                for s, p in sorted(book.positions.items())]
     return {'status': 'ok', 'day': pending[-1][0], 'steps': steps, 'performance': paper.performance(book),
-            'holdings': holdings,
             'next_rebalance': next_rebalance(pending[-1][0], schedule)}
 
 
@@ -399,22 +436,42 @@ def next_rebalance(day, schedule):
     return None
 
 
-def morning_lines(account, plan_, day, room):
-    """An account's rebalance-morning block of the pre-open message: each name's buy limit, within `room` characters."""
-    p = tradable(plan_, day)
-    if not p or not all(x.get('cap') for x in p['picks']):
-        return []
-    head = f"{account.name}今天換股：{len(p['picks'])} 檔，開盤不超過下面的價格就買，停損設在成交價 −{account.stop:.0%}"
-    names = p.get('names') or {}
-    items, used = [], len(head) + 10
-    for x in p['picks']:
-        item = f"{names.get(x['symbol'], x['symbol'])} {x['cap']:g}"
+def orders(store, account):
+    """The plan whose session has not been settled yet, or None: what is bought and sold at the coming open."""
+    plan_ = store.meta(account.meta('plan')) or {}
+    if not tradable(plan_, plan_.get('day')) or plan_['day'] <= (store.meta(account.meta('runner')) or {}).get('last_day', ''):
+        return None
+    return {**plan_, 'buys': [p for p in plan_['picks'] if not p['held']]}
+
+
+def months_made(curve, version):
+    """What the account made from each rebalance to the next under `version`, in percent, oldest first."""
+    worth = {n: curve[n - 1][1] for n, (_, _, v) in enumerate(curve) if v and n}
+    marks = sorted(worth)
+    return [round((worth[b] / worth[a] - 1) * 100, 2) for a, b in zip(marks, marks[1:]) if curve[a][2] == version]
+
+
+def listing(items, room):
+    """As many of `items` as fit in `room` characters, and how many there were when they do not."""
+    out, used = [], 12
+    for item in items:
         if used + len(item) + 1 > room:
-            items.append(f"等 {len(p['picks'])} 檔（全部見收盤報告）")
-            break
-        items.append(item)
+            return '、'.join(out) + f'…共 {len(items)} 檔，見網站'
+        out.append(item)
         used += len(item) + 1
-    return [head, '、'.join(items)]
+    return '、'.join(out)
+
+
+def morning_lines(account, order, room):
+    """An account's block of the pre-open message, within `room` characters: what to buy, up to what price, what to sell."""
+    lines = [f"{account.name}今天換股：買進 {len(order['buys'])} 檔、賣出 {len(order['sells'])} 檔、"
+             f"續抱 {len(order['picks']) - len(order['buys'])} 檔"]
+    if order['sells']:
+        lines.append('開盤賣出：' + listing([p['name'] for p in order['sells']], room // 3))
+    if order['buys']:
+        lines.append(f"買進（每檔約 {order['budget']:,} 元，開盤不超過這個價才買，停損設成交價 −{STOP:.0%}）：")
+        lines.append(listing([f"{p['name']} {p['cap']:g}" for p in order['buys']], room - len('\n'.join(lines))))
+    return lines
 
 
 def text(result, account):
@@ -429,14 +486,15 @@ def text(result, account):
     for step in result['steps']:
         if step.get('late_plan'):
             lines.append(f"⚠️ {step['day'][5:]} 是換股日，但選股名單沒有在開盤前產生，本月不換股")
-        if step['bought'] or step['sold'] or step.get('refused'):
+        if step['bought'] or step['sold'] or step['refused'] or step['too_dear']:
             lines.append(f"{step['day'][5:]} 換股：賣出 {len(step['sold'])} 檔、買進 {len(step['bought'])} 檔、續抱 {len(step['kept'])} 檔")
             if step['bought']:
                 lines.append('買進（成交價／停損）：' + '、'.join(
-                    f"{b['name']} {b['price']:g}／{b['stop']:g}" if b.get('stop') else b['name'] for b in step['bought']))
-            if step.get('refused'):
-                lines.append('開盤漲太多沒買：' + '、'.join(r['name'] for r in step['refused']))
-        for x in step.get('stopped') or []:
+                    f"{b['name']} {b['price']:g}／{b['stop']:g}" for b in step['bought']))
+            for field, words in (('refused', '開盤漲太多沒買'), ('too_dear', '錢不夠買一股'), ('missing', '今天沒有成交，買賣都沒做')):
+                if step[field]:
+                    lines.append(f"{words}：" + '、'.join(r['name'] for r in step[field]))
+        for x in step['stopped']:
             lines.append(f"・停損賣出 {x['name']} {x['price']:g}（{x['return_pct']:+.1f}%）")
     return '\n'.join(lines)
 

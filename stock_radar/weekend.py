@@ -1,9 +1,8 @@
 """Weekend reports for the accounts the agent trades: what the week did, and what is waiting for next week.
 
-Saturday, one short message: each account's value, what was bought and sold and why, what is held, and what
-the week had to teach (lessons.py). Sunday
-only when an order or a holding is waiting: each with its levels. Neither repeats the rules, the backtest or
-the market filter's wording (2026-12-24: 廢話太多); those are on the site.
+Saturday, one message: each account's value, what was sold and bought, its best and worst holdings, and what the week
+had to teach (lessons.py). Sunday only when the coming week has a rebalance or a holding is close to its stop. Neither
+repeats the rules or the backtest (2026-12-24: 廢話太多); those are on the site.
 """
 import argparse
 import json
@@ -13,70 +12,67 @@ from pathlib import Path
 from .domain import TW
 from .store import Store, atomic_json
 from .cli import _bot_token, _send_with_outbox
-from .discord import channel_for
-from . import lessons, paper, revenue_book, swing
-from .close_review import market_line
-from .paper_runner import EXITS
+from .discord import MESSAGE_CHAR_LIMIT, channel_for
+from . import lessons, paper, revenue_book
+
+SHOWN = 3
+NEAR_STOP = 0.10   # a holding this close above its stop is worth knowing about before the week
 
 
-def _holding(p):
-    move = (p['mark'] / p['entry'] - 1) * 100
-    if p.get('armed'):
-        exit_rule = f"收盤跌破 {p['peak'] * (1 - swing.SETTINGS['give_back']):.2f} 就賣"
-    else:
-        exit_rule = f"停損 {p.get('stop_now') or p.get('stop'):g}"
-    return f"・{p['name']} {p['symbol']} 成本 {p['entry']:g} → {p['mark']:g}（{move:+.1f}%），{exit_rule}"
+def _move(p):
+    return (p['mark'] / p['entry'] - 1) * 100
+
+
+def _named(rows):
+    return '、'.join(f"{p['name']} {_move(p):+.1f}%" for p in rows)
+
+
+def account_lines(store, account, monday):
+    book = revenue_book.load_book(store, account)
+    if not book:
+        return [f'{account.name}還沒開始']
+    perf = paper.performance(book)
+    curve = store.meta(account.meta('curve')) or []
+    before = [worth for day, worth, _ in curve if day < monday]
+    week = f"這週 {(perf['net_equity'] / before[-1] - 1) * 100:+.1f}%，" if before else ''
+    lines = [f"{account.name} {perf['net_equity']:,.0f} 元（{week}累計 {perf['total_return_pct']:+.1f}%），持股 {perf['open_positions']} 檔"]
+    sold = [c for c in book.closed if c['exit_day'] >= monday]
+    for c in [c for c in sold if c['exit_reason'] == 'stop']:
+        lines.append(f"・停損賣出 {c['name']} {c['symbol']} {c['exit']:g}，{c['profit']:+,.0f} 元（{c['return_pct']:+.1f}%）")
+    swapped = [c for c in sold if c['exit_reason'] == 'rebalance']
+    bought = [t for t in book.trades if t['day'] >= monday and t['side'] == 'buy']
+    if swapped or bought:
+        lines.append(f"・換股：賣出 {len(swapped)} 檔（合計 {sum(c['profit'] for c in swapped):+,.0f} 元）、買進 {len(bought)} 檔")
+    held = sorted(book.positions.values(), key=_move, reverse=True)
+    if held:
+        lines.append(f'・持股最好：{_named(held[:SHOWN])}')
+        lines.append(f'・持股最差：{_named(held[::-1][:SHOWN])}')
+    return lines + lessons.lines(store, account, book, monday, sold)
 
 
 def weekly(store, now):
-    book = paper.Book.load(store)
-    if not book:
-        return '【股票 模擬 週報】帳戶還沒開始'
     monday = (now.date() - timedelta(days=now.weekday())).isoformat()
-    perf = paper.performance(book)
-    lines = [f'【股票 模擬 週報】{monday[5:]}～{now:%m-%d}',
-             f"波段帳戶 {perf['net_equity']:,.0f} 元（累計 {perf['total_return_pct']:+.1f}%）"]
-    bought = [t for t in book.trades if t['day'] >= monday and t['side'] == 'buy']
-    sold = [c for c in book.closed if c['exit_day'] >= monday]
-    for c in sold:
-        lines.append(f"・賣出 {c['name']} {c['symbol']} {c['exit']:g}，{c['profit']:+,.0f} 元（{c['return_pct']:+.1f}%），"
-                     f"{EXITS.get(c['exit_reason'], c['exit_reason'])}")
-    for t in bought:
-        lines.append(f"・買進 {t['name']} {t['symbol']} {t['shares']} 股，{t['price']:g}")
-    if not sold and not bought:
-        lines.append('這週沒有買賣' + ('' if book.positions else '，也沒有持股'))
-    if book.positions:
-        lines += [f'持股 {len(book.positions)} 檔', *map(_holding, book.positions.values())]
-    lines += market_line(store.meta('daily_scan'))
-    lines += lessons.lines(store, book, monday, sold)
-    if perf['closed_trades']:
-        lines.append(f"開始至今平倉 {perf['closed_trades']} 筆，勝率 {perf['win_rate_pct']:.0f}%")
-    for account in revenue_book.ACCOUNTS:
-        other = revenue_book.load_book(store, account)
-        if not other:
-            continue
-        perf = paper.performance(other)
-        lines.append(f"{account.name} {perf['net_equity']:,.0f} 元（累計 {perf['total_return_pct']:+.1f}%），持股 {perf['open_positions']} 檔")
-    return '\n'.join(lines)
+    parts = [account_lines(store, account, monday) for account in revenue_book.ACCOUNTS]
+    lines = [f'【股票 模擬 週報】{monday[5:]}～{now:%m-%d}', *(line for part in parts for line in part)]
+    if not any((revenue_book.load_book(store, a) or paper.Book(0)).positions for a in revenue_book.ACCOUNTS):
+        day = revenue_book.next_rebalance(str(now.date()), store.meta('trading_calendar'))
+        if day:
+            lines.append(f'{day[5:]} 開盤開始買進')
+    return '\n'.join(lines)[:MESSAGE_CHAR_LIMIT]
 
 
 def outlook(store, now):
-    """Next week's levels, or None when nothing is waiting."""
-    book = paper.Book.load(store)
-    orders = (store.meta('paper_runner') or {}).get('orders') or []
-    held = list(book.positions.values()) if book else []
-    if not orders and not held:
-        return None
-    lines = ['【股票 模擬】下週計畫']
-    if orders:
-        lines.append(f'掛單 {len(orders)} 筆')
-        for o in sorted(orders, key=lambda o: o['placed'])[:15]:
-            lines.append(f"・{o['name']} {o['symbol']}：掛 {o['limit']:g}，停損 {o['stop']:g}，先看 {o['target']:g}，剩 {o['left']} 天")
-        if len(orders) > 15:
-            lines.append(f'・其餘 {len(orders) - 15} 筆見網站')
-    if held:
-        lines += [f'持股 {len(held)} 檔', *map(_holding, held)]
-    return '\n'.join(lines)[:1900]
+    """What the coming week holds, or None when nothing is waiting."""
+    lines = []
+    day = revenue_book.next_rebalance(str(now.date()), store.meta('trading_calendar'))
+    if day and day <= str(now.date() + timedelta(days=7)):
+        lines.append(f'{day[5:]} 換股，買賣名單當天開盤前送出')
+    for account in revenue_book.ACCOUNTS:
+        book = revenue_book.load_book(store, account)
+        for p in (book.positions.values() if book else ()):
+            if p['mark'] <= p['stop'] * (1 + NEAR_STOP):
+                lines.append(f"・{p['name']} {p['symbol']} 接近停損：現價 {p['mark']:g}，停損 {p['stop']:g}")
+    return '\n'.join(['【股票 模擬】下週', *lines])[:MESSAGE_CHAR_LIMIT] if lines else None
 
 
 def build(kind, now, store):

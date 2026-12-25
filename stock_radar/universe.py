@@ -208,7 +208,7 @@ def build_universe(*, session=None, sleep_between=1.0) -> list[dict]:
     then reclassify provisional 'etf_equity' entries against TWSE's own
     fund-type disclosure (see classify_etf_kinds docstring). Network errors
     propagate (caller must record a `health` entry and must NOT fall back
-    to stale data silently, per RADAR_DATA_CONTRACT.md)."""
+    to stale data silently, per tests/test_export.py)."""
     items = []
     for i, market in enumerate(('TSE', 'OTC')):
         if i > 0 and sleep_between:

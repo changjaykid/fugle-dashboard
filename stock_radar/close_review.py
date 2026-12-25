@@ -1,66 +1,42 @@
-"""The 18:00 message: the simulated account's day under the one rule set it trades (swing.VERSION).
-
-It used to lead with "今天建議 N 檔／今天沒有發出可掛價建議", graded from the valuation system's
-recommendation ledger -- the method the swing rule replaced on 2026-10-13. On days the swing rule had
-twenty resting orders it told the user nothing had been suggested. The account's day is the answer now,
-in the words paper_runner already writes for it.
-"""
-import argparse,json
+"""The 18:00 message: each account's day, in the words revenue_book has already written for it."""
+import argparse
+import json
 from datetime import datetime
 from pathlib import Path
-from .domain import TW
-from .store import Store
+
 from .calendar import last_completed_day
+from .discord import MESSAGE_CHAR_LIMIT
+from .domain import TW
+from .revenue_book import ACCOUNTS
+from .store import Store
 
 
-def paper_text(day, folder=None):
-    """The account's own summary for `day`, or None when it has not been written for that day."""
-    folder = folder or (Path.home() / 'kid-agent-data/stock-radar')
-    path = folder / 'paper-latest.json'
-    try:
-        body = json.loads(path.read_text())
-    except (ValueError, OSError):
-        return None
-    if body.get('day') != day or body.get('status') != 'ok' or not body.get('text'):
-        return None
-    return body['text']
-
-
-LIMIT = 1900   # stock_radar.discord.MESSAGE_CHAR_LIMIT
-
-
-def revenue_texts(day, folder=None):
-    """What each revenue account (revenue_book) has to say for `day`."""
+def account_texts(day, folder=None):
+    """What each account has to say for `day`; one that has not been settled for that day is said to be so."""
     folder = folder or (Path.home() / 'kid-agent-data/stock-radar')
     try:
         body = json.loads((folder / 'revenue-latest.json').read_text())
     except (ValueError, OSError):
-        return []
-    return [a['text'] for a in body.get('accounts', {}).values()] if body.get('day') == day else []
+        body = {}
+    done = body.get('accounts', {}) if body.get('day') == day else {}
+    return [done[a.key]['text'] if a.key in done else f'⚠️ {a.name}今天還沒結算完成' for a in ACCOUNTS]
 
 
-def market_line(scan):
-    """Whether the rules may buy at all, when they may not: on such a day an idle account is not a fault."""
-    return ['大盤還弱，波段先不買進'] if scan and scan.get('market_open') is False else []
-
-
-def messages(day, account, revenue=(), scan=None):
-    """The day in as few messages as fit: Discord takes 1900 characters, and on a rebalance day each revenue
-    account lists what it bought."""
-    out = ['\n'.join([f'【股票 模擬】{day[5:]}', account or '⚠️ 波段帳戶今天還沒結算完成', *market_line(scan)])]
-    for part in revenue:
-        if len(out[-1]) + 1 + len(part) <= LIMIT:
+def messages(day, texts):
+    """The day in as few messages as fit: on a rebalance day each account lists what it bought."""
+    out = [f'【股票 模擬】{day[5:]}']
+    for part in texts:
+        if len(out[-1]) + 1 + len(part) <= MESSAGE_CHAR_LIMIT:
             out[-1] += '\n' + part
         else:
-            out.append(part[:LIMIT])
+            out.append(part[:MESSAGE_CHAR_LIMIT])
     return out
 
 
 def run(s, now, send=False, folder=None):
     day = str(last_completed_day(now, s.meta('trading_calendar')))
-    account = paper_text(day, folder)
-    bodies = messages(day, account, revenue_texts(day, folder), s.meta('daily_scan'))
-    s.set_meta('close_review', {'at': now.isoformat(), 'day': day, 'account': account is not None})
+    bodies = messages(day, account_texts(day, folder))
+    s.set_meta('close_review', {'at': now.isoformat(), 'day': day})
     if send:
         from .cli import _bot_token, _send_with_outbox
         from .discord import channel_for
@@ -71,10 +47,14 @@ def run(s, now, send=False, folder=None):
 
 
 def main():
-    p=argparse.ArgumentParser();p.add_argument('--db',type=Path,required=True);p.add_argument('--send',action='store_true')
-    a=p.parse_args();s=Store(a.db)
+    p = argparse.ArgumentParser(); p.add_argument('--db', type=Path, required=True); p.add_argument('--send', action='store_true')
+    a = p.parse_args(); s = Store(a.db)
     try:
-        out=run(s,datetime.now(TW),a.send)
-        print('\n\n'.join(out['messages']) if out['status']=='built' else json.dumps(out,ensure_ascii=False))
-    finally:s.close()
-if __name__=='__main__':main()
+        out = run(s, datetime.now(TW), a.send)
+        print('\n\n'.join(out['messages']) if out['status'] == 'built' else json.dumps(out, ensure_ascii=False))
+    finally:
+        s.close()
+
+
+if __name__ == '__main__':
+    main()

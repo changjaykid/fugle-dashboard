@@ -1,19 +1,12 @@
 import contextlib
 import io
 import json
-import shutil
-import tempfile
 import unittest
 from datetime import date, datetime
-from pathlib import Path
 from unittest import mock
 
-from stock_radar.domain import TW
-from stock_radar.store import Store
 from stock_radar import close_review, revenue_book as rb
-
-# 2027-01: the 9th and 10th are a weekend, so the 11th (Monday) is the rebalance day.
-SCHEDULE = {'closed_dates': {}, 'roc_years': [115, 116]}
+from tests.fixture import LISTED, OTC, SCHEDULE, Fixture, at, months_for, sessions
 
 ROW = '<tr><td>{s}</td><td>X</td><td>{a:,}</td><td>1</td><td>{b:,}</td><td>0</td><td>0</td></tr>'
 
@@ -22,29 +15,15 @@ def table(rows):
     return ('<table>' + ''.join(ROW.format(s=s, a=a, b=b) for s, a, b in rows) + '</table>').encode('big5')
 
 
-def months_for(symbols, yoy_now, base=0.05, n=13):
-    """Report month 2026-12 and twelve months before it: a steady `base` growth, then `yoy_now`."""
-    out = {}
-    for i in range(n):
-        y, m = rb.back(2026, 12, i)
-        out[rb.key(y, m)] = {s: [100 * (1 + (yoy_now[s] if i == 0 else base + 0.001 * i)), 100]
-                             for s in symbols}
-    return out
-
-
-class Fixture(unittest.TestCase):
-    def setUp(self):
-        self.folder = Path(tempfile.mkdtemp())
-        self.store = Store(self.folder / 'r.db')
-        self.addCleanup(shutil.rmtree, self.folder)
-        self.addCleanup(self.store.close)
-        self.store.set_meta('trading_calendar', SCHEDULE)
-
-    def prices(self, days, symbols, price=100.0, volume=1000):
-        with self.store.transaction():
-            for d in days:
-                self.store.db.execute('INSERT OR REPLACE INTO market_days VALUES(?,?,?)', (
-                    d, 'prices', json.dumps({s: [price, price, price, price, volume] for s in symbols})))
+def fetcher(asked):
+    class Http:
+        def get(self, url, timeout, headers):
+            asked.append(url)
+            r = type('R', (), {})()
+            r.content = table([(str(1000 + i), 10, 9) for i in range(600)])
+            r.raise_for_status = lambda: None
+            return r
+    return Http()
 
 
 class ParseAndSurprise(unittest.TestCase):
@@ -53,15 +32,18 @@ class ParseAndSurprise(unittest.TestCase):
         self.assertEqual(rb.parse(body), {'2330': [300.0, 200.0], '1101': [50.0, 60.0]})
 
     def test_surprise_is_against_the_companys_own_year(self):
-        months = months_for(['A', 'B'], {'A': 0.40, 'B': 0.06})
+        months = months_for({'A': 0.40, 'B': 0.06})
         a, b = rb.surprise(months, 2026, 12, 'A'), rb.surprise(months, 2026, 12, 'B')
         self.assertGreater(a, b)
         self.assertGreater(b, 0)
 
     def test_no_surprise_without_twelve_clean_months(self):
-        months = months_for(['A'], {'A': 0.4})
+        months = months_for({'A': 0.4})
         months.pop('2026-05')
         self.assertIsNone(rb.surprise(months, 2026, 12, 'A'))
+
+    def test_prices_fall_on_the_exchanges_grid(self):
+        self.assertEqual([rb.tick(x) for x in (9.999, 23.47, 99.99, 106.0, 777.7, 1234.0)], [9.99, 23.45, 99.9, 106.0, 777, 1230])
 
 
 class Calendar(unittest.TestCase):
@@ -69,270 +51,247 @@ class Calendar(unittest.TestCase):
         self.assertTrue(rb.rebalance_day(date(2027, 1, 11), SCHEDULE))
         self.assertFalse(rb.rebalance_day(date(2027, 1, 12), SCHEDULE))
         self.assertFalse(rb.rebalance_day(date(2027, 1, 8), SCHEDULE))
-        holiday = {'closed_dates': {'2027-01-11': 'x'}, 'roc_years': [116]}
-        self.assertTrue(rb.rebalance_day(date(2027, 1, 12), holiday))
+        self.assertTrue(rb.rebalance_day(date(2027, 1, 12), {'closed_dates': {'2027-01-11': 'x'}, 'roc_years': [116]}))
+
+
+class Ranking(unittest.TestCase):
+    """The place by revenue surprise plus the place by closeness to the 52-week high."""
+    def ranked(self, growth, close, days=250, high=None):
+        prices = [(d, {s: [100.0] * 4 + [1000] for s in growth}) for d in sessions('2027-01-08', days)]
+        if high:
+            for s, (n, value) in high.items():
+                prices[n][1][s] = [value] * 4 + [1000]
+        prices[-1] = (prices[-1][0], {s: [c] * 4 + [1000] for s, c in close.items()})
+        return rb.ranking(prices, months_for(growth), 2026, 12, 500)
+
+    def test_a_company_needs_both(self):
+        # A: the best revenue at the worst price. B: second in both. C: the best price, the worst revenue.
+        got = self.ranked({'2001': .5, '2002': .4, '2003': .1, '2004': .3}, {'2001': 60., '2002': 95., '2003': 100., '2004': 70.})
+        # Equal sums go to the more traded.
+        self.assertEqual([r['symbol'] for r in got], ['2002', '2003', '2001', '2004'])
+        self.assertEqual([(r['sur_place'], r['high_place']) for r in got], [(2, 2), (4, 1), (1, 4), (3, 3)])
+
+    def test_the_high_is_the_years_and_not_older(self):
+        got = {r['symbol']: r['high'] for r in self.ranked({'2001': .2, '2002': .2}, {'2001': 100., '2002': 100.},
+                                                          high={'2001': (4, 130.), '2002': (6, 125.)})}
+        self.assertEqual(got, {'2001': 1.0, '2002': 0.8})
+
+    def test_a_split_is_not_a_fall_from_the_high(self):
+        growth = {'2001': .2, '2002': .1}
+        prices = [(d, {'2001': [400.0 if n < 100 else 100.0] * 4 + [1000], '2002': [100.0] * 4 + [1000]})
+                  for n, d in enumerate(sessions('2027-01-08', 250))]
+        self.assertEqual([r['high'] for r in rb.ranking(prices, months_for(growth), 2026, 12, 500)], [1.0, 1.0])
+
+    def test_a_name_held_stays_until_it_leaves_the_first_eighty(self):
+        ranked = [{'symbol': str(n)} for n in range(1, 101)]
+        got = [r['symbol'] for r in rb.choose(ranked, {'79', '80', '81', '5'})]
+        self.assertEqual(len(got), rb.TOP)
+        self.assertEqual(got[:3], ['5', '79', '80'])
+        self.assertNotIn('81', got)
+        self.assertEqual(got[3:7], ['1', '2', '3', '4'])
 
 
 class Sync(Fixture):
     def test_last_month_waits_for_the_deadline_and_history_is_not_refetched(self):
         asked = []
-
-        class Http:
-            def get(self, url, timeout, headers):
-                asked.append(url)
-                r = type('R', (), {})()
-                r.content = table([(str(1000 + i), 10, 9) for i in range(600)])
-                r.raise_for_status = lambda: None
-                return r
-
-        rb.sync(self.store, datetime(2027, 1, 9, 6, 30, tzinfo=TW), rb.LISTED, Http(), pause=0)
+        rb.sync(self.store, at('2027-01-09', 6, 30), rb.LISTED, fetcher(asked), pause=0)
         self.assertNotIn('2026-12', self.store.meta('revenue_months')['months'])
         first = len(asked)
-        rb.sync(self.store, datetime(2027, 1, 11, 6, 30, tzinfo=TW), rb.LISTED, Http(), pause=0)
+        rb.sync(self.store, at('2027-01-11', 6, 30), rb.LISTED, fetcher(asked), pause=0)
         self.assertIn('2026-12', self.store.meta('revenue_months')['months'])
         # Only December is new; November was fetched in January, after its own deadline.
         self.assertEqual(len(asked) - first, 1)
         self.assertTrue(asked[-1].endswith('t21sc03_115_12_0.html'))
 
+    def test_the_tables_come_from_the_accounts_own_market(self):
+        asked = []
+        rb.sync(self.store, at('2027-01-11', 6, 30), rb.OTC, fetcher(asked), pause=0)
+        self.assertTrue(asked and all('/otc/' in u for u in asked))
+
 
 class Account(Fixture):
-    def setup_month(self, n=45):
-        symbols = [str(2000 + i) for i in range(n)]
-        days = [f'2026-12-{d:02d}' for d in (14, 15, 16, 17, 18, 21, 22, 23, 24, 25, 28, 29, 30, 31)] + \
-               ['2027-01-04', '2027-01-05', '2027-01-06', '2027-01-07', '2027-01-08']
-        self.prices(days, symbols)
-        self.store.set_meta('revenue_months', {'months': months_for(
-            symbols, {s: 0.01 * i for i, s in enumerate(symbols)}), 'fetched': {}})
-        self.store.upsert_instruments([{'symbol': s, 'name': f'名{s}', 'kind': 'stock'} for s in symbols])
-        return symbols, days
-
-    def test_plans_the_highest_surprises_before_the_open_and_buys_them_at_that_open(self):
-        symbols, _ = self.setup_month()
-        out = rb.plan(self.store, datetime(2027, 1, 11, 6, 31, tzinfo=TW), rb.LISTED)
+    def test_the_first_list_is_bought_at_that_open(self):
+        self.ready()
+        out = rb.plan(self.store, at('2027-01-11', 6, 31), rb.LISTED)
         self.assertEqual(out['status'], 'planned')
-        picks = [p['symbol'] for p in out['picks']]
-        self.assertEqual(len(picks), rb.TOP)
-        self.assertEqual(picks[0], symbols[-1])
-        self.assertNotIn(symbols[0], picks)
-        # The first evening opens the account; the rebalance evening trades at the open.
-        rb.run(self.store, datetime(2027, 1, 8, 18, 0, tzinfo=TW), rb.LISTED)
-        with self.store.transaction():
-            self.store.db.execute('INSERT INTO market_days VALUES(?,?,?)', ('2027-01-11', 'prices', json.dumps(
-                {s: [110.0, 120.0, 100.0, 115.0, 1000] for s in symbols})))
-        result = rb.run(self.store, datetime(2027, 1, 11, 18, 0, tzinfo=TW), rb.LISTED)
+        self.assertEqual([p['symbol'] for p in out['picks']], LISTED[:-rb.TOP - 1:-1])
+        self.assertTrue(all((p['close'], p['cap'], p['held']) == (100.0, 106.0, False) for p in out['picks']))
+        self.assertEqual((out['budget'], out['sells'], len(out['places'])), (2500, [], 100))
+        self.assertEqual((out['picks'][0]['growth'], out['picks'][0]['high'], out['places']['2099']), (0.99, 1.0, [1, 1, 1]))
+        # Opened at 110, over the cap of 106; the low of 100 traded through it.
+        self.bars('2027-01-11', {s: [110.0, 120.0, 100.0, 115.0, 1000] for s in LISTED})
+        result = rb.run(self.store, at('2027-01-11', 18), rb.LISTED)
         step = result['steps'][-1]
         self.assertEqual(len(step['bought']), rb.TOP)
-        # Opened at 110, over the cap of 106 (the 100 close +6%); the low of 100 traded through it.
-        self.assertTrue(all(b['price'] == 106.0 and b['stop'] == 90.1 for b in step['bought']))
+        self.assertTrue(all((b['price'], b['stop']) == (106.0, 63.6) for b in step['bought']))
         book = rb.load_book(self.store, rb.LISTED)
         self.assertLessEqual(sum(p['shares'] * p['entry'] for p in book.positions.values()), rb.STARTING_CASH)
+        self.assertEqual({p['plan']['version'] for p in book.positions.values()}, {rb.LISTED.version})
         self.assertIn('換股', rb.text(result, rb.LISTED))
         # A second run the same evening trades nothing.
-        self.assertEqual(rb.run(self.store, datetime(2027, 1, 11, 18, 5, tzinfo=TW), rb.LISTED)['status'], 'already_done')
+        self.assertEqual(rb.run(self.store, at('2027-01-11', 18, 5), rb.LISTED)['status'], 'already_done')
 
     def test_a_list_written_after_the_open_is_not_traded(self):
-        symbols, _ = self.setup_month()
-        self.assertEqual(rb.plan(self.store, datetime(2027, 1, 11, 9, 5, tzinfo=TW), rb.LISTED)['status'], 'too_late')
-        rb.run(self.store, datetime(2027, 1, 8, 18, 0, tzinfo=TW), rb.LISTED)
-        self.prices(['2027-01-11'], symbols)
-        result = rb.run(self.store, datetime(2027, 1, 11, 18, 0, tzinfo=TW), rb.LISTED)
+        self.ready()
+        self.assertEqual(rb.plan(self.store, at('2027-01-11', 9, 5), rb.LISTED)['status'], 'too_late')
+        self.flat('2027-01-11')
+        result = rb.run(self.store, at('2027-01-11', 18), rb.LISTED)
         self.assertTrue(result['steps'][-1].get('late_plan'))
         self.assertEqual(rb.load_book(self.store, rb.LISTED).positions, {})
         self.assertIn('不換股', rb.text(result, rb.LISTED))
 
-    def test_names_that_fall_out_are_sold_at_the_open(self):
-        symbols, _ = self.setup_month()
-        rb.plan(self.store, datetime(2027, 1, 11, 6, 31, tzinfo=TW), rb.LISTED)
-        rb.run(self.store, datetime(2027, 1, 8, 18, 0, tzinfo=TW), rb.LISTED)
-        self.prices(['2027-01-11'], symbols)
-        rb.run(self.store, datetime(2027, 1, 11, 18, 0, tzinfo=TW), rb.LISTED)
-        plan = self.store.meta('revenue_plan')
-        dropped = plan['picks'][0]['symbol']
-        plan['picks'] = [p for p in plan['picks'] if p['symbol'] != dropped] + [{'symbol': symbols[0], 'sur': 0}]
-        plan['day'], plan['planned_at'] = '2027-02-11', '2027-02-11T06:31:00+08:00'
-        self.store.set_meta('revenue_plan', plan)
-        self.prices(['2027-02-11'], symbols, price=90.0)
-        result = rb.run(self.store, datetime(2027, 2, 11, 18, 0, tzinfo=TW), rb.LISTED)
-        step = result['steps'][-1]
-        self.assertEqual([s['symbol'] for s in step['sold']], [dropped])
-        self.assertEqual([b['symbol'] for b in step['bought']], [symbols[0]])
+    def test_a_short_history_is_not_ranked(self):
+        self.ready()
+        with self.store.transaction():
+            self.store.db.execute("DELETE FROM market_days WHERE day<'2026-06-01'")
+        with self.assertRaisesRegex(RuntimeError, 'sessions'):
+            rb.plan(self.store, at('2027-01-11', 6, 31), rb.LISTED)
+
+    def test_the_next_month_keeps_what_is_near_the_top_and_sells_the_rest(self):
+        self.bought()
+        # January's revenue: twenty new names lead, thirty held come next, ten held fall behind the eightieth.
+        held = LISTED[:-rb.TOP - 1:-1]
+        growth = {s: .95 for s in LISTED}
+        for n, s in enumerate(LISTED[:40]):
+            growth[s] = .90 - n * .001
+        for n, s in enumerate(held[:30]):
+            growth[s] = .80 - n * .001
+        for n, s in enumerate(held[30:]):
+            growth[s] = .10 - n * .001
+        self.store.set_meta('revenue_months', {'months': months_for(growth, 2027, 1), 'fetched': {}})
+        for day in ('2027-02-08', '2027-02-09', '2027-02-10'):
+            self.flat(day)
+        rb.run(self.store, at('2027-02-10', 18), rb.LISTED)
+        plan = rb.plan(self.store, at('2027-02-11', 6, 31), rb.LISTED)
+        self.assertEqual([p['symbol'] for p in plan['picks'] if p['held']], held[:30])
+        self.assertEqual([p['symbol'] for p in plan['picks'] if not p['held']], LISTED[40:50])
+        self.assertEqual({p['symbol'] for p in plan['sells']}, set(held[30:]))
+        order = rb.orders(self.store, rb.LISTED)
+        self.assertEqual([len(order[k]) for k in ('buys', 'sells', 'picks')], [10, 10, 40])
+        self.flat('2027-02-11', price=90.0)
+        step = rb.run(self.store, at('2027-02-11', 18), rb.LISTED)['steps'][-1]
+        self.assertEqual({s['symbol'] for s in step['sold']}, set(held[30:]))
+        self.assertEqual([b['symbol'] for b in step['bought']], LISTED[40:50])
+        self.assertEqual(len(step['kept']), 30)
+        self.assertIsNone(rb.orders(self.store, rb.LISTED))      # settled: nothing waits
+
+    def test_each_evening_and_each_month_is_on_the_curve(self):
+        self.bought()
+        self.flat('2027-01-12', price=110.0)
+        rb.run(self.store, at('2027-01-12', 18), rb.LISTED)
+        curve = self.store.meta('revenue_curve')
+        self.assertEqual([(d, v) for d, _, v in curve], [('2027-01-08', None), ('2027-01-11', rb.LISTED.version), ('2027-01-12', None)])
+        self.assertGreater(curve[-1][1], curve[-2][1] * 1.08)
+        made = rb.months_made([['a', 100, None], ['b', 101, 'x'], ['c', 110, None], ['d', 112, 'x'], ['e', 99, None], ['f', 98, 'y']], 'x')
+        self.assertEqual(made, [10.0, -10.0])                    # from the evening before each rebalance
 
 
 class Prices(Fixture):
-    """The entry cap and the stop (revenue-surprise-v2)."""
-    def opened(self, bar):
-        symbols, _ = Account.setup_month(self)
-        rb.plan(self.store, datetime(2027, 1, 11, 6, 31, tzinfo=TW), rb.LISTED)
-        rb.run(self.store, datetime(2027, 1, 8, 18, 0, tzinfo=TW), rb.LISTED)
-        self.day('2027-01-11', symbols, bar)
-        return symbols, rb.run(self.store, datetime(2027, 1, 11, 18, 0, tzinfo=TW), rb.LISTED)
-
-    def day(self, d, symbols, bar):
-        with self.store.transaction():
-            self.store.db.execute('INSERT OR REPLACE INTO market_days VALUES(?,?,?)', (
-                d, 'prices', json.dumps({s: list(bar) for s in symbols})))
-
-    def test_the_plan_carries_each_names_buy_limit_and_the_morning_message_shows_it(self):
-        symbols, _ = Account.setup_month(self)
-        plan = rb.plan(self.store, datetime(2027, 1, 11, 6, 31, tzinfo=TW), rb.LISTED)
-        self.assertTrue(all(p['close'] == 100.0 and p['cap'] == 106.0 for p in plan['picks']))
-        lines = rb.morning_lines(rb.LISTED, self.store.meta('revenue_plan'), '2027-01-11', 1500)
-        self.assertIn('上市營收帳戶今天換股', lines[0])
-        self.assertIn(f"名{symbols[-1]} 106", lines[1])
-        self.assertEqual(rb.morning_lines(rb.LISTED, self.store.meta('revenue_plan'), '2027-01-12', 1500), [])
-        short = rb.morning_lines(rb.LISTED, self.store.meta('revenue_plan'), '2027-01-11', 300)
-        self.assertIn('全部見收盤報告', short[1])
-
-    def test_an_open_under_the_cap_buys_at_the_open_with_the_stop_15_percent_under(self):
-        _, result = self.opened([104.0, 108.0, 101.0, 107.0, 1000])
-        bought = result['steps'][-1]['bought']
-        self.assertTrue(all(b['price'] == 104.0 and b['stop'] == 88.4 for b in bought))
-        self.assertIn('104／88.4', rb.text(result, rb.LISTED))
+    """The entry cap and the stop."""
+    def test_an_open_under_the_cap_buys_at_the_open_with_the_stop_40_percent_under(self):
+        result = self.bought((104.0, 108.0, 101.0, 107.0, 1000))
+        self.assertTrue(all((b['price'], b['stop']) == (104.0, 62.4) for b in result['steps'][-1]['bought']))
+        self.assertIn('104／62.4', rb.text(result, rb.LISTED))
 
     def test_a_gap_past_the_cap_that_never_comes_back_is_not_bought(self):
-        _, result = self.opened([108.0, 110.0, 107.0, 109.0, 1000])
-        step = result['steps'][-1]
-        self.assertEqual(step['bought'], [])
-        self.assertEqual(len(step['refused']), rb.TOP)
-        self.assertEqual(rb.load_book(self.store, rb.LISTED).positions, {})
+        result = self.bought((108.0, 110.0, 107.0, 109.0, 1000))
+        self.assertEqual((result['steps'][-1]['bought'], len(result['steps'][-1]['refused'])), ([], rb.TOP))
         self.assertIn('開盤漲太多沒買', rb.text(result, rb.LISTED))
 
+    def test_a_share_dearer_than_a_names_part_is_said(self):
+        self.ready(price=3000.0)
+        rb.plan(self.store, at('2027-01-11', 6, 31), rb.LISTED)
+        self.flat('2027-01-11', price=3000.0)
+        result = rb.run(self.store, at('2027-01-11', 18), rb.LISTED)
+        self.assertEqual(len(result['steps'][-1]['too_dear']), rb.TOP)
+        self.assertIn('錢不夠買一股', rb.text(result, rb.LISTED))
+
     def test_the_stop_sells_and_the_name_waits_for_the_next_rebalance(self):
-        symbols, _ = self.opened([100.0, 101.0, 99.0, 100.0, 1000])
-        # Stop 85.0. Touched on the 12th: sold at the stop. Opened through it on the 13th: sold at the open.
-        held = sorted(rb.load_book(self.store, rb.LISTED).positions)
-        first, second = held[0], held[1]
-        with self.store.transaction():
-            bars = {s: [100.0, 101.0, 99.0, 100.0, 1000] for s in symbols}
-            bars[first] = [95.0, 96.0, 84.0, 86.0, 1000]
-            self.store.db.execute('INSERT INTO market_days VALUES(?,?,?)', ('2027-01-12', 'prices', json.dumps(bars)))
-            bars = dict(bars, **{first: [86.0, 87.0, 85.5, 86.0, 1000], second: [80.0, 82.0, 79.0, 81.0, 1000]})
-            self.store.db.execute('INSERT INTO market_days VALUES(?,?,?)', ('2027-01-13', 'prices', json.dumps(bars)))
-        result = rb.run(self.store, datetime(2027, 1, 13, 18, 0, tzinfo=TW), rb.LISTED)
-        stopped = {x['symbol']: x['price'] for step in result['steps'] for x in step['stopped']}
-        self.assertEqual(stopped, {first: 85.0, second: 80.0})
+        self.bought()
+        first, second = sorted(rb.load_book(self.store, rb.LISTED).positions)[:2]
+        # Stop 60. Touched on the 12th: sold at the stop. Opened through it on the 13th: sold at the open.
+        self.flat('2027-01-12', **{'s' + first: [75.0, 76.0, 59.0, 61.0, 1000], 's' + second: [70.0, 71.0, 65.0, 66.0, 1000]})
+        self.flat('2027-01-13', **{'s' + first: [61.0, 62.0, 60.5, 61.0, 1000], 's' + second: [55.0, 58.0, 54.0, 57.0, 1000]})
+        result = rb.run(self.store, at('2027-01-13', 18), rb.LISTED)
+        self.assertEqual({x['symbol']: x['price'] for step in result['steps'] for x in step['stopped']}, {first: 60.0, second: 55.0})
         book = rb.load_book(self.store, rb.LISTED)
-        self.assertNotIn(first, book.positions)
         self.assertEqual(len(book.positions), rb.TOP - 2)
         self.assertEqual({c['exit_reason'] for c in book.closed}, {'stop'})
         self.assertIn('停損賣出', rb.text(result, rb.LISTED))
 
     def test_a_low_under_the_stop_on_the_buying_day_sells_it_that_day(self):
-        _, result = self.opened([100.0, 101.0, 84.0, 90.0, 1000])
-        step = result['steps'][-1]
-        self.assertEqual(len(step['bought']), rb.TOP)
-        self.assertEqual(len(step['stopped']), rb.TOP)
+        step = self.bought((100.0, 101.0, 59.0, 70.0, 1000))['steps'][-1]
+        self.assertEqual((len(step['bought']), len(step['stopped'])), (rb.TOP, rb.TOP))
         self.assertEqual(rb.load_book(self.store, rb.LISTED).positions, {})
 
     def test_a_split_while_held_is_not_a_fall_through_the_stop(self):
-        symbols, _ = self.opened([100.0, 101.0, 99.0, 100.0, 1000])
+        self.bought()
         target = sorted(rb.load_book(self.store, rb.LISTED).positions)[0]
         before = rb.load_book(self.store, rb.LISTED).positions[target]
-        with self.store.transaction():
-            bars = {s: [100.0, 101.0, 99.0, 100.0, 1000] for s in symbols}
-            bars[target] = [25.0, 25.5, 24.5, 25.0, 4000]     # 1:4
-            self.store.db.execute('INSERT INTO market_days VALUES(?,?,?)', ('2027-01-12', 'prices', json.dumps(bars)))
-        result = rb.run(self.store, datetime(2027, 1, 12, 18, 0, tzinfo=TW), rb.LISTED)
-        self.assertEqual(result['steps'][-1]['stopped'], [])
+        self.flat('2027-01-12', **{'s' + target: [25.0, 25.5, 24.5, 25.0, 4000]})     # 1:4
+        self.assertEqual(rb.run(self.store, at('2027-01-12', 18), rb.LISTED)['steps'][-1]['stopped'], [])
         after = rb.load_book(self.store, rb.LISTED).positions[target]
         self.assertEqual(after['shares'], before['shares'] * 4)
-        self.assertAlmostEqual(after['stop'], before['stop'] / 4)
-        self.assertAlmostEqual(after['entry'], before['entry'] / 4)
+        self.assertEqual((after['stop'], after['entry'], after['peak']), (15.0, 25.0, 25.0))
 
 
-class OverTheCounter(Fixture):
-    """The second account: the same rules on the other market's tables, prices and universe, and its own book."""
+class TwoAccounts(Fixture):
     def setUp(self):
         super().setUp()
-        self.listed, days = Account.setup_month(self)
-        self.symbols = [str(6000 + i) for i in range(45)]
-        self.otc(days, self.symbols, 50.0)
-        self.store.set_meta('otc_revenue_months', {'months': months_for(
-            self.symbols, {s: 0.01 * i for i, s in enumerate(self.symbols)}), 'fetched': {}})
-
-    def otc(self, days, symbols, price):
-        with self.store.transaction():
-            for d in days:
-                self.store.db.execute('INSERT OR REPLACE INTO market_days VALUES(?,?,?)', (
-                    d, 'otc', json.dumps({s: [price, price, price, price, 1000] for s in symbols})))
+        self.ready()
+        self.ready(rb.OTC, OTC, 50.0)
 
     def test_each_account_buys_its_own_market_with_its_own_cash(self):
-        for a in rb.ACCOUNTS:
-            self.assertEqual(rb.plan(self.store, datetime(2027, 1, 11, 6, 31, tzinfo=TW), a)['status'], 'planned')
-            rb.run(self.store, datetime(2027, 1, 8, 18, 0, tzinfo=TW), a)
-        self.prices(['2027-01-11'], self.listed)
-        self.otc(['2027-01-11'], self.symbols, 50.0)
-        for a, held in zip(rb.ACCOUNTS, (self.listed, self.symbols)):
-            result = rb.run(self.store, datetime(2027, 1, 11, 18, 0, tzinfo=TW), a)
+        for a, symbols, price in ((rb.LISTED, LISTED, 100.0), (rb.OTC, OTC, 50.0)):
+            self.assertEqual(rb.plan(self.store, at('2027-01-11', 6, 31), a)['status'], 'planned')
+            self.flat('2027-01-11', symbols, price, a.prices)
+        for a, symbols, stop in ((rb.LISTED, LISTED, 60.0), (rb.OTC, OTC, 30.0)):
+            result = rb.run(self.store, at('2027-01-11', 18), a)
             book = rb.load_book(self.store, a)
             self.assertEqual(len(book.positions), rb.TOP)
-            self.assertLessEqual(set(book.positions), set(held))
-            self.assertEqual({p['plan']['version'] for p in book.positions.values()}, {a.version})
-            # Each market its own stop: 100 -> 85, 50 -> 30.
-            self.assertEqual({p['stop'] for p in book.positions.values()}, {85.0 if a is rb.LISTED else 30.0})
+            self.assertLessEqual(set(book.positions), set(symbols))
+            self.assertEqual({p['stop'] for p in book.positions.values()}, {stop})
             self.assertTrue(rb.text(result, a).startswith(a.name))
-        lines = [x for a in rb.ACCOUNTS for x in rb.morning_lines(a, self.store.meta(a.meta('plan')), '2027-01-11', 1500)]
-        self.assertEqual([x[:6] for x in lines[::2]], ['上市營收帳戶', '上櫃營收帳戶'])
-        self.assertEqual([x[-4:] for x in lines[::2]], ['−15%', '−40%'])
 
     def test_a_missing_report_is_a_failure_and_a_day_neither_market_traded_is_not(self):
-        self.assertEqual(rb.run(self.store, datetime(2027, 1, 8, 18, 0, tzinfo=TW), rb.OTC)['status'], 'ok')
-        self.assertEqual(rb.run(self.store, datetime(2027, 1, 11, 18, 0, tzinfo=TW), rb.OTC)['status'], 'no_bars')
-        self.prices(['2027-01-11'], self.listed)
+        self.assertEqual(rb.run(self.store, at('2027-01-11', 18), rb.OTC)['status'], 'no_bars')
+        self.flat('2027-01-11')
         with self.assertRaises(RuntimeError):
-            rb.run(self.store, datetime(2027, 1, 11, 18, 0, tzinfo=TW), rb.OTC)
-        self.otc(['2027-01-11'], self.symbols, 50.0)
-        self.assertEqual(rb.run(self.store, datetime(2027, 1, 11, 18, 0, tzinfo=TW), rb.OTC)['status'], 'ok')
+            rb.run(self.store, at('2027-01-11', 18), rb.OTC)
+        self.flat('2027-01-11', OTC, 50.0, 'otc')
+        self.assertEqual(rb.run(self.store, at('2027-01-11', 18), rb.OTC)['status'], 'ok')
 
-    def test_the_tables_come_from_the_accounts_own_market(self):
-        asked = []
-
-        class Http:
-            def get(self, url, timeout, headers):
-                asked.append(url)
-                r = type('R', (), {})()
-                r.content = table([(str(5000 + i), 10, 9) for i in range(600)])
-                r.raise_for_status = lambda: None
-                return r
-
-        self.store.set_meta('otc_revenue_months', None)
-        rb.sync(self.store, datetime(2027, 1, 11, 6, 30, tzinfo=TW), rb.OTC, Http(), pause=0)
-        self.assertTrue(asked and all('/otc/' in u for u in asked))
+    def test_a_company_that_moves_to_the_other_exchange_is_still_priced_and_stopped(self):
+        rb.plan(self.store, at('2027-01-11', 6, 31), rb.OTC)
+        for day, close in (('2027-01-11', 50.0), ('2027-01-12', 47.0), ('2027-01-13', 29.0)):
+            self.flat(day)
+            self.flat(day, OTC, 50.0, 'otc')
+            if day > '2027-01-11':                          # 6099 now trades on the listed board
+                self.flat(day, OTC[:-1], 50.0, 'otc')
+                self.flat(day, LISTED + ['6099'], s6099=[close] * 4 + [1000])
+            result = rb.run(self.store, at(day, 18), rb.OTC)
+            book = rb.load_book(self.store, rb.OTC)
+            if day == '2027-01-12':
+                self.assertEqual((book.positions['6099']['mark'], book.positions['6099']['mark_day']), (47.0, day))
+        self.assertEqual([x['symbol'] for x in result['steps'][-1]['stopped']], ['6099'])
 
     def test_one_account_failing_is_said_and_does_not_stop_the_other(self):
-        out = self.folder / 'revenue-latest.json'
-        with self.store.transaction():
-            self.store.db.execute("DELETE FROM market_days WHERE kind='prices' AND day='2027-01-08'")
-        now = datetime(2027, 1, 8, 18, 0, tzinfo=TW)
-        with mock.patch.object(rb, 'datetime', mock.Mock(wraps=datetime, now=lambda tz: now)), \
-                contextlib.redirect_stdout(io.StringIO()), self.assertRaises(RuntimeError):
-            rb.main(['run', '--db', str(self.folder / 'r.db'), '--out', str(out)])
+        out, now = self.folder / 'revenue-latest.json', at('2027-01-12', 18)
+        self.flat('2027-01-12', OTC, 50.0, 'otc')
+        def go():
+            with mock.patch.object(rb, 'datetime', mock.Mock(wraps=datetime, now=lambda tz: now)), \
+                    contextlib.redirect_stdout(io.StringIO()):
+                rb.main(['run', '--db', str(self.folder / 'r.db'), '--out', str(out)])
+        with self.assertRaises(RuntimeError):
+            go()
         self.assertEqual(list(json.loads(out.read_text())['accounts']), ['otc_revenue'])
-        self.prices(['2027-01-08'], self.listed)
-        with mock.patch.object(rb, 'datetime', mock.Mock(wraps=datetime, now=lambda tz: now)), \
-                contextlib.redirect_stdout(io.StringIO()):
-            rb.main(['run', '--db', str(self.folder / 'r.db'), '--out', str(out)])
+        said = close_review.account_texts('2027-01-12', self.folder)
+        self.assertEqual(said[0], '⚠️ 上市營收帳戶今天還沒結算完成')
+        self.flat('2027-01-12')
+        go()
         # The second run finds the over-the-counter account done, and keeps what it had said.
-        self.assertEqual(len(close_review.revenue_texts('2027-01-08', self.folder)), 2)
-
-
-class CloseMessage(Fixture):
-    def written(self, *texts, day='2027-01-11'):
-        (self.folder / 'paper-latest.json').write_text(json.dumps({'day': '2027-01-11', 'status': 'ok', 'text': '帳' * 1200}))
-        (self.folder / 'revenue-latest.json').write_text(json.dumps(
-            {'day': day, 'accounts': {str(k): {'text': x} for k, x in enumerate(texts)}}))
-        return close_review.run(self.store, datetime(2027, 1, 11, 18, 0, tzinfo=TW), folder=self.folder)['messages']
-
-    def test_the_close_message_carries_the_revenue_accounts_for_that_day_only(self):
-        self.assertIn('上市測試\n上櫃測試', self.written('上市測試', '上櫃測試')[0])
-        self.assertNotIn('上市測試', self.written('上市測試', day='2027-01-08')[0])
-
-    def test_what_does_not_fit_one_message_goes_on_in_the_next(self):
-        self.assertEqual(len(self.written('營' * 100, '櫃' * 100)), 1)
-        for texts, n in ((('營' * 1000, '櫃' * 100), 2), (('營' * 1000, '櫃' * 1000), 3)):
-            got = self.written(*texts)
-            self.assertEqual(len(got), n)
-            self.assertTrue(all(len(m) <= close_review.LIMIT for m in got))
+        self.assertFalse(any('⚠️' in x for x in close_review.account_texts('2027-01-12', self.folder)[1:]))
+        self.assertEqual(len(json.loads(out.read_text())['accounts']), 2)
 
 
 if __name__ == '__main__':

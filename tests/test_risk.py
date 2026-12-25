@@ -104,7 +104,7 @@ class TestBuildRiskFacts(unittest.TestCase):
 
     def test_disposed_symbol_cleared_true_but_has_event(self):
         """cleared=True means 'the check ran', not 'no problems' -- the
-        event itself is what blocks swing.judge() downstream."""
+        event itself is what is shown beside the name."""
         instruments = [{'symbol': '2455', 'market': 'TSE'}]
         out = build_risk_facts(instruments, session=self.session,
                                now=__import__('datetime').datetime(2026, 9, 10, tzinfo=__import__('stock_radar.risk', fromlist=['TW']).TW))

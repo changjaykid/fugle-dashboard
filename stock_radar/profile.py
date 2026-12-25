@@ -5,10 +5,10 @@ company does before deciding to buy. The industry is already on the instrument; 
 the 「主要經營業務」 field of the company's basic data on MOPS (公開資訊觀測站), which every listed
 company files itself.
 
-Fetched only for what the page and the account need -- tonight's candidates, the near misses, resting
-orders and holdings, a few dozen at most -- one request a second, and kept as the fact `profile` for
-ninety days, since a company's line of business does not change week to week. A failed fetch leaves
-the previous text, or none; it never blocks the night's work.
+Fetched only for what the accounts hold or are about to buy, one request a second and MAX_FETCH a run
+(the rest at the next one), and kept as the fact `profile` for ninety days, since a company's line of
+business does not change week to week. A failed fetch leaves
+the previous text, or none; it never blocks the night's work. A run in which every fetch failed is an error, and is said.
 """
 import argparse
 import html
@@ -24,6 +24,7 @@ from .store import Store
 URL = 'https://mopsov.twse.com.tw/mops/web/ajax_t05st03'
 KEEP_DAYS = 90
 PAUSE = 1.0
+MAX_FETCH = 60   # a run is cut off at 300 seconds, and a first list can be 80 names
 FIELD = re.compile(r'主要經營業務\s*</th>\s*<td[^>]*>(.*?)</td>', re.S)
 
 
@@ -37,30 +38,31 @@ def parse(page):
     return text[:200] or None
 
 
-def fetch(symbol, opener=None):
-    import urllib.parse
-    import urllib.request
-    data = urllib.parse.urlencode({'encodeURIComponent': '1', 'step': '1', 'firstin': '1', 'off': '1',
-                                   'queryName': 'co_id', 'inpuType': 'co_id', 'TYPEK': 'all',
-                                   'co_id': symbol}).encode()
-    request = urllib.request.Request(URL, data=data, headers={'User-Agent': 'Mozilla/5.0 (StockRadar)'})
-    raw = (opener or urllib.request.urlopen)(request, timeout=20).read()
-    return parse(raw.decode('utf-8', 'replace'))
+def fetch(symbol, http=None):
+    # requests, not urllib: from 2026-10-15 to 12-25 the system's certificate store refused this host and every fetch
+    # failed, while requests brings the certificates that accept it.
+    if http is None:
+        import requests as http
+    reply = http.post(URL, timeout=20, headers={'User-Agent': 'Mozilla/5.0 (StockRadar)'},
+                      data={'encodeURIComponent': '1', 'step': '1', 'firstin': '1', 'off': '1', 'queryName': 'co_id',
+                            'inpuType': 'co_id', 'TYPEK': 'all', 'co_id': symbol})
+    reply.raise_for_status()
+    return parse(reply.content.decode('utf-8', 'replace'))
 
 
 def wanted(store):
-    """Every symbol the page or the account shows."""
-    scan = store.meta('daily_scan') or {}
-    symbols = [c['symbol'] for key in ('candidates', 'held_back', 'near') for c in scan.get(key) or []]
-    runner = store.meta('paper_runner') or {}
-    symbols += [o['symbol'] for o in runner.get('orders') or []]
-    from .paper import Book
-    book = Book.load(store)
-    symbols += list(book.positions) if book else []
+    """Every name the accounts hold or are about to buy."""
+    from . import revenue_book
+    symbols = []
+    for account in revenue_book.ACCOUNTS:
+        book = revenue_book.load_book(store, account)
+        symbols += [p['symbol'] for p in (revenue_book.orders(store, account) or {}).get('buys', [])]
+        symbols += list(book.positions) if book else []
     return list(dict.fromkeys(symbols))
 
 
-def refresh(store, now, fetcher=fetch, pause=PAUSE):
+def refresh(store, now, fetcher=None, pause=None):
+    fetcher, pause = fetcher or fetch, PAUSE if pause is None else pause
     done, failed, kept = [], [], 0
     for symbol in wanted(store):
         known = store.fact(symbol, 'profile') or {}
@@ -68,6 +70,8 @@ def refresh(store, now, fetcher=fetch, pause=PAUSE):
         if at and datetime.fromisoformat(at) > now - timedelta(days=KEEP_DAYS):
             kept += 1
             continue
+        if len(done) + len(failed) >= MAX_FETCH:
+            break
         try:
             business = fetcher(symbol)
         except Exception as error:
@@ -95,7 +99,10 @@ def main(argv=None):
     a = p.parse_args(argv)
     s = Store(a.db)
     try:
-        print(json.dumps(refresh(s, datetime.now(TW)), ensure_ascii=False))
+        result = refresh(s, datetime.now(TW))
+        print(json.dumps(result, ensure_ascii=False))
+        if result['failed'] and not result['fetched']:
+            raise RuntimeError('no company profile could be fetched')
     finally:
         s.close()
 

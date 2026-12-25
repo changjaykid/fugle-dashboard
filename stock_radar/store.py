@@ -32,18 +32,6 @@ CREATE TABLE IF NOT EXISTS facts(symbol TEXT, category TEXT, payload TEXT NOT NU
 CREATE TABLE IF NOT EXISTS deliveries(id TEXT PRIMARY KEY, at TEXT, state TEXT, payload TEXT);
 CREATE TABLE IF NOT EXISTS metadata(key TEXT PRIMARY KEY, payload TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS market_days(day TEXT NOT NULL, kind TEXT NOT NULL, payload TEXT NOT NULL, PRIMARY KEY(day,kind));
--- Simulated trading. Every buy, every sell and every completed round trip, each with the day it
--- happened on, so the record can be read back as "what did it trade, when, and what did that cost".
--- `side` is 'buy', 'sell' or 'closed'; a 'closed' row is the pair, carrying the realised result.
-CREATE TABLE IF NOT EXISTS paper_trades(id TEXT PRIMARY KEY, at TEXT NOT NULL, day TEXT NOT NULL,
- symbol TEXT NOT NULL, side TEXT NOT NULL, payload TEXT NOT NULL);
-CREATE TABLE IF NOT EXISTS paper_positions(symbol TEXT PRIMARY KEY, payload TEXT NOT NULL);
-CREATE INDEX IF NOT EXISTS paper_trades_day ON paper_trades(day);
--- Every order the scan proposed, filled or not, and what the rule did with it (journal.py). The account
--- fills a handful a month; this follows every proposal, which is what the weekly review argues from.
-CREATE TABLE IF NOT EXISTS scan_journal(id TEXT PRIMARY KEY, day TEXT NOT NULL, symbol TEXT NOT NULL,
- payload TEXT NOT NULL);
-CREATE INDEX IF NOT EXISTS scan_journal_day ON scan_journal(day);
 '''
 
 
