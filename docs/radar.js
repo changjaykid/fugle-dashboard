@@ -7,9 +7,6 @@
   let data = null, busy = false;
 
   function system() {
-    // Data status only: what the scan covered.
-    const t=(data.scan&&data.scan.tally)||{};
-    $('coverage').textContent=t.universe?`掃描上市普通股 ${t.universe.toLocaleString()} 檔`:'';
     const health=data.health?.length?data.health:[{name:'資料來源',status:'pending',detail:'等待主機提供完整資料狀態'}];
     $('health').innerHTML=health.map(h=>`<article class="health-card"><div class="health-title">${esc(h.name)}<span class="tag ${h.status==='ok'?'sweet':h.status==='blocked'||h.status==='error'?'blocked':''}">${esc({ok:'正常',blocked:'受阻',error:'異常',pending:'待確認',stale:'過期',partial:'部分完成'}[h.status]||'待確認')}</span></div><p>${esc(h.detail||'尚未提供說明')}</p>${h.as_of?`<p>${clockText(h.as_of)}</p>`:''}</article>`).join('');
   }
@@ -75,9 +72,8 @@
     // Locked means there is nothing in the page to read, not merely that something is covering it:
     // the payload is dropped and everything drawn from it is blanked.
     data=null;
-    ['agents','agents-note','health','coverage','paper-head','paper-stats','paper-open','paper-closed','paper-note','paper-stamp',
-     'paper-orders','scan-picks','scan-near','scan-tally','scan-stamp'].forEach(id=>{const n=$(id);if(n)n.innerHTML='';});
-    $('paper-section').hidden=true;$('scan-section').hidden=true;$('agents-section').hidden=true;
+    ['agents','agents-note','health','orders-stamp','orders-list','orders-rule','paper-accounts','paper-note'].forEach(id=>{$(id).innerHTML='';});
+    ['agents-section','orders-section','paper-section'].forEach(id=>{$(id).hidden=true;});
     $('lock').hidden=false;document.querySelector('main').hidden=true;
     const err=$('lock-error');
     if(message){err.hidden=false;err.textContent=message;}else{err.hidden=true;}
@@ -86,8 +82,6 @@
   function showUnlocked(){$('lock').hidden=true;document.querySelector('main').hidden=false;}
 
   // --- Simulated account -------------------------------------------------------------------------
-  // Every figure here travels with the benchmark it is being compared against. An absolute return in a
-  // rising market says nothing.
   const money=n=>n==null?'—':Math.round(n).toLocaleString('zh-TW');
   const pct=n=>n==null?'—':`${n>=0?'+':''}${n.toFixed(2)}%`;
   const swing=n=>n==null?'':n>=0?'paper-up':'paper-down';
@@ -95,114 +89,75 @@
     if(!rows.length)return '';
     return `<div class="paper-scroll"><table class="paper-table"><thead><tr>${head.map(h=>`<th>${esc(h)}</th>`).join('')}</tr></thead><tbody>${rows.join('')}</tbody></table></div>`;
   }
-  // --- Tonight's scan (swing.py) ---------------------------------------------------------------
-  // The one set of entry and exit rules: buy a pullback at the lower Bollinger band, aim at the upper
-  // band, let it run once it gets there and sell when it gives back 3% from its best price.
-  function scan() {
-    const d=data.scan, box=$('scan-section');
-    if(!d||!d.candidates){box.hidden=true;return;}
-    box.hidden=false;
-    const t=d.tally||{}, r=d.rule_record;
-    $('scan-stamp').textContent=`${d.day} 收盤掃描`;
-    const num=n=>n==null?'—':Number(n).toLocaleString('zh-TW',{maximumFractionDigits:2});
-    const signed=(n,unit)=>n==null?'—':`${n>0?'+':''}${Number(n).toLocaleString('zh-TW',{maximumFractionDigits:1})}${unit}`;
-    const cell=(label,value,note)=>`<div><dt>${esc(label)}</dt><dd>${value}${note?`<small>${esc(note)}</small>`:''}</dd></div>`;
-    const card=c=>`<article class="pick"><div class="pick-head"><span class="pick-name">${esc(c.name)} ${esc(c.symbol)}</span>`+
-      `<span class="pick-industry">${esc(c.industry||'')}</span></div>`+
-      `<p class="pick-business">${esc(c.business||'主要業務資料尚未取得')}</p><dl class="pick-grid">`+
-      cell('掛單價',num(c.limit),c.below_close_pct!=null?`比收盤低 ${c.below_close_pct.toFixed(1)}%`:'')+
-      cell('先看目標',num(c.target),c.target_pct!=null?`+${c.target_pct.toFixed(1)}%`:'')+
-      cell('停損',num(c.stop),c.stop_pct!=null?`−${c.stop_pct.toFixed(1)}%`:'')+
-      cell('建議買進',c.suggested_shares?`${num(c.suggested_shares)} 股`:'—',c.suggested_amount?`約 ${num(c.suggested_amount)} 元`:'')+
-      cell('近60日 vs 大盤',signed(c.vs_market_60_pct,'%'))+
-      cell('外資 5日',signed(c.foreign_lots,' 張'))+
-      cell('投信 5日',signed(c.trust_lots,' 張'))+
-      cell('月營收年增',signed(c.revenue_yoy_pct,'%'),c.revenue_month?`${String(c.revenue_month).slice(0,3)}/${String(c.revenue_month).slice(3)}`:'')+
-      cell('本益比',num(c.pe))+
-      cell('殖利率',c.dividend_yield!=null?`${num(c.dividend_yield)}%`:'—')+
-      cell('EPS（近一季）',num(c.eps))+
+  const num=(n,d=2)=>n==null?'—':Number(n).toLocaleString('zh-TW',{maximumFractionDigits:d});
+  const growth=n=>n==null?'—':`${n>0?'+':''}${num(n*100,1)}%`;
+  const label=x=>`${esc(x.name)} ${esc(x.symbol)}`;
+  const warned=x=>(x.events||[]).map(e=>`<span class="paper-tag">${esc(e)}</span>`).join('');
+
+  // --- What is bought and sold at the coming open (revenue_book.plan) -------------------------------
+  // There is a list only on a rebalance morning, from 06:31 until that evening's settlement.
+  function orders(p) {
+    const cell=(name,value,note)=>`<div><dt>${esc(name)}</dt><dd>${value}${note?`<small>${esc(note)}</small>`:''}</dd></div>`;
+    const card=(x,budget)=>`<article class="pick"><div class="pick-head"><span class="pick-name">${label(x)}</span>`+
+      `<span class="pick-industry">${esc(x.industry||'')}</span></div>`+
+      `<p class="pick-business">${esc(x.business||'主要業務資料尚未取得')}${warned(x)}</p><dl class="pick-grid">`+
+      cell('最高買進價',num(x.limit),`昨收 ${num(x.close)}`)+
+      cell('停損',num(x.limit*(1-p.rule.stop_pct/100),1),`成交價 −${num(p.rule.stop_pct)}%`)+
+      cell('建議買進',`${num(Math.floor(budget/x.limit))} 股`,`約 ${num(budget,0)} 元`)+
+      cell('月營收年增',growth(x.growth))+
+      cell('離一年最高價',x.high>=1?'就在最高':`−${num((1-x.high)*100,1)}%`)+
+      cell('本益比',num(x.pe),x.dividend_yield?`殖利率 ${num(x.dividend_yield)}%`:'')+
       `</dl></article>`;
-    if(!d.market_open){
-      $('scan-picks').innerHTML=`<p class="muted">${esc(d.market_why||'大盤條件未過')}：大盤走弱時這套規則不掛新單。</p>`;
-    } else if(d.candidates.length){
-      $('scan-picks').innerHTML=(r?`<p class="pick-record">這套規則回測 ${esc(r.period)}，${num(r.trades)} 筆：勝率 ${r.win_pct}%、平均每筆 ${signed(r.mean_pct,'%')}、平均持有 ${Math.round(r.held_days)} 個交易日。`+
-        `限價掛在相對低點，跌到才買、最多掛 5 個交易日；碰到目標後續抱，自最高點回落 3% 賣；停損為買進價下 10%。</p>`:'')+
-        `<div class="picks">${d.candidates.map(card).join('')}</div>`;
-    } else {
-      $('scan-picks').innerHTML='<p class="muted">沒有符合條件的標的，下個交易日不掛新單。</p>';
-    }
-    const near=(d.near||[]).slice(0,8);
-    $('scan-near').innerHTML=near.length
-      ? `<h3 class="paper-sub">接近但不買</h3><div class="paper-scroll"><table class="paper-table"><thead><tr>`+
-        ['標的','產業','收盤','差在哪裡'].map(h=>`<th>${esc(h)}</th>`).join('')+`</tr></thead><tbody>`+
-        near.map(c=>`<tr><td>${esc(c.name)} ${esc(c.symbol)}</td><td>${esc(c.industry||'')}</td><td>${num(c.close)}</td>`+
-          `<td style="text-align:left">${esc(c.why)}</td></tr>`).join('')+`</tbody></table></div>`
-      : '';
-    $('scan-tally').textContent=`掃描上市普通股 ${t.universe||0} 檔，可判斷 ${t.judged||0} 檔，符合 ${t.buy||0} 檔。`+
-      (d.budget_per_position?`建議買進以模擬帳戶每檔約 ${num(d.budget_per_position)} 元計。`:'');
+    const blocks=p.accounts.map(a=>{
+      const buys=p.orders.filter(x=>x.account===a.key),sells=p.sells.filter(x=>x.account===a.key);
+      if(!buys.length&&!sells.length)return '';
+      return `<h3 class="paper-sub">${esc(a.name)}</h3>`+
+        (sells.length?`<p class="pick-record">開盤賣出 ${sells.length} 檔：${sells.map(label).join('、')}</p>`:'')+
+        (buys.length?`<p class="pick-record">開盤買進 ${buys.length} 檔，超過最高買進價就不追：</p><div class="picks">${buys.map(x=>card(x,a.budget)).join('')}</div>`:'');
+    }).join('');
+    const next=p.accounts.map(a=>a.rebalance).filter(Boolean).sort()[0];
+    $('orders-stamp').textContent=next?`換股日 ${next}`:'';
+    $('orders-list').innerHTML=blocks||`<p class="muted">每月換股一次。下一次是 ${esc(next||'—')}，名單在當天早上 7 點前公布；其他日子只有跌破停損才會賣。</p>`;
+    $('orders-rule').textContent=`選股：成交量最大的上市 500 檔、上櫃 300 檔中，月營收成長明顯優於自己過去一年、而且股價接近一年最高點的前 ${p.rule.top} 檔。`+
+      `已持有的只要還在前 ${p.rule.keep_rank} 名就續抱，掉出去才在換股日賣出。`;
   }
 
+  // --- The simulated accounts ------------------------------------------------------------------------
+  function account(a,p) {
+    const f=a.performance;
+    const stat=(name,value,note)=>`<article class="stat"><span class="stat-label">${esc(name)}</span><span class="stat-value">${esc(value)}</span>${note?`<span class="muted">${esc(note)}</span>`:''}</article>`;
+    const held=p.positions.filter(x=>x.account===a.key).sort((x,y)=>y.return_pct-x.return_pct).map(x=>
+      `<tr><td title="${esc(x.business||'')}">${label(x)}${warned(x)}</td><td>${num(x.mark)}</td><td class="${swing(x.return_pct)}">${pct(x.return_pct)}</td>`+
+      `<td class="${swing(x.profit)}">${money(x.profit)}</td><td>${num(x.entry)}</td><td>${num(x.stop)}</td><td>${num(x.shares)}</td>`+
+      `<td>${growth(x.growth)}</td><td>${esc(x.industry||'')}</td><td>${esc(x.entry_day)}</td></tr>`);
+    const why={stop:'停損',rebalance:'換股'};
+    const closed=a.closed.slice().reverse().map(x=>
+      `<tr><td>${label(x)}</td><td>${esc(x.entry_day)} → ${esc(x.exit_day)}</td><td>${num(x.shares)}</td>`+
+      `<td>${num(x.entry)} → ${num(x.exit)}</td><td class="${swing(x.profit)}">${money(x.profit)}</td>`+
+      `<td class="${swing(x.return_pct)}">${pct(x.return_pct)}</td><td>${esc(why[x.exit_reason]||x.exit_reason)}</td></tr>`);
+    return `<h3 class="account-name">${esc(a.name)}<span class="muted">${esc(a.day)} 收盤</span></h3>`+
+      `<div class="paper-head"><span class="paper-equity">${money(f.net_equity)} 元</span>`+
+      `<span class="paper-gain ${swing(f.total_return_pct)}">${pct(f.total_return_pct)}</span>`+
+      `<span class="paper-bench">起始 ${money(f.starting_cash)} 元</span></div>`+
+      `<div class="stats">`+[
+        stat('持股',`${f.open_positions} 檔`,`市值 ${money(f.holdings_value)} 元`),
+        stat('現金',`${money(f.cash)} 元`),
+        stat('已結交易',`${f.closed_trades} 筆`,f.win_rate_pct==null?'':`勝 ${f.wins} 敗 ${f.losses}，勝率 ${f.win_rate_pct.toFixed(0)}%`),
+        stat('已實現損益',`${money(f.realised_profit)} 元`,`手續費與稅 ${money(f.fees_and_tax)} 元`)].join('')+`</div>`+
+      (held.length?`<h4 class="paper-sub">目前持股</h4>`+paperTable(['股票','現價','報酬','未實現','成本','停損','股數','月營收年增','產業','買進日'],held)
+        :`<p class="muted">還沒有持股。</p>`)+
+      (closed.length?`<h4 class="paper-sub">已結交易（最近 60 筆）</h4>`+paperTable(['股票','進出日期','股數','進出價','損益','報酬','原因'],closed):'');
+  }
   function paper() {
     const p=data.paper;
-    const section=$('paper-section');
-    if(!p||!p.performance){section.hidden=true;return;}
-    section.hidden=false;
-    const f=p.performance,b=p.benchmark;
-    // An account that has been started and has not traded yet is a real state, not a missing one.
-    // Hiding it made a deliberate reset look like a broken export.
-    if(!f.closed_trades&&!f.open_positions&&f.net_equity===f.starting_cash){
-      $('paper-stamp').textContent=`${p.started_day} 起｜起始 ${money(f.starting_cash)} 元`;
-      $('paper-head').innerHTML=`<span class="paper-equity">${money(f.net_equity)} 元</span>`+
-        `<span class="paper-bench">帳戶已重置，尚未有任何交易。第一筆會在掃描出符合條件的標的後產生。</span>`;
-      $('paper-stats').innerHTML='';$('paper-open').innerHTML='';$('paper-closed').innerHTML='';$('paper-orders').innerHTML='';
-      $('paper-note').textContent='';
-      return;
-    }
-    const excess=b?f.total_return_pct-b.equal_weight_pct:null;
-    $('paper-stamp').textContent=`${p.started_day} 起｜起始 ${money(f.starting_cash)} 元`;
-    $('paper-head').innerHTML=
-      `<span class="paper-equity">${money(f.net_equity)} 元</span>`+
-      `<span class="paper-gain ${swing(f.total_return_pct)}">${pct(f.total_return_pct)}</span>`+
-      (b?`<span class="paper-bench">同期全市場等權 ${pct(b.equal_weight_pct)}（${b.symbols} 檔）→ 超額 <strong class="${swing(excess)}">${pct(excess)}</strong></span>`
-        :`<span class="paper-bench">同期大盤基準尚無法計算</span>`);
-    const stat=(label,value,note)=>`<article class="stat"><span class="stat-label">${esc(label)}</span><span class="stat-value">${esc(value)}</span>${note?`<span class="muted">${esc(note)}</span>`:''}</article>`;
-    $('paper-stats').innerHTML=[
-      stat('已結交易',`${f.closed_trades} 筆`,f.win_rate_pct==null?'':`勝 ${f.wins} 敗 ${f.losses}，勝率 ${f.win_rate_pct.toFixed(0)}%`),
-      stat('已實現損益',`${money(f.realised_profit)} 元`,`平均獲利 ${pct(f.average_win_pct)}／虧損 ${pct(f.average_loss_pct)}`),
-      stat('手續費與稅',`${money(f.fees_and_tax)} 元`,`佔起始資金 ${(f.fees_and_tax/f.starting_cash*100).toFixed(2)}%`),
-      stat('現金',`${money(f.cash)} 元`,f.unsettled?`另有未交割 ${money(f.unsettled)} 元`:'無未交割款'),
-      stat('持倉',`${f.open_positions} 檔`,`市值 ${money(f.holdings_value)} 元`),
-    ].join('');
-    const unreal=p.unrealised||{};
-    const open=(p.positions||[]).slice().sort((a,b2)=>(unreal[b2.symbol]?.return_pct??0)-(unreal[a.symbol]?.return_pct??0)).map(x=>{
-      const u=unreal[x.symbol]||{};
-      return `<tr><td>${esc(x.name||x.symbol)} ${esc(x.symbol)}<span class="paper-tag">${esc({lot:'整股',odd_lot:'零股',mixed:'整股+零股'}[x.order_type]||x.order_type||'')}</span></td>`+
-        `<td>${esc(x.entry_day||'')}</td><td>${x.shares.toLocaleString('zh-TW')}</td><td>${x.entry}</td><td>${x.mark}</td>`+
-        `<td class="${swing(u.profit)}">${money(u.profit)}</td><td class="${swing(u.return_pct)}">${pct(u.return_pct)}</td>`+
-        `<td>${x.stop??'—'}</td><td>${x.armed?`已碰上緣，跌破 ${(x.peak*0.97).toFixed(2)} 賣`:(x.target??'—')}</td></tr>`;
-    });
-    $('paper-open').innerHTML=open.length
-      ? `<h3 class="paper-sub">目前持倉</h3>`+paperTable(['標的','買進日','股數','成本','現價','未實現','報酬','停損','賣出點'],open)
-      : `<h3 class="paper-sub">目前持倉</h3><p class="muted">沒有持倉。</p>`;
-    const why={stop:'停損',target:'碰上緣後回落賣出',time:'時間到'};
-    const closed=(p.closed||[]).slice().sort((a,b2)=>(b2.exit_day||'').localeCompare(a.exit_day||'')).map(x=>
-      `<tr><td>${esc(x.name||x.symbol)} ${esc(x.symbol)}<span class="paper-tag">${esc(x.source==='live'?'實際':'回放')}</span></td>`+
-      `<td>${esc(x.entry_day||'')} → ${esc(x.exit_day||'')}</td><td>${x.shares.toLocaleString('zh-TW')}</td>`+
-      `<td>${x.entry} → ${x.exit}</td><td class="${swing(x.profit)}">${money(x.profit)}</td>`+
-      `<td class="${swing(x.return_pct)}">${pct(x.return_pct)}</td><td>${esc(why[x.exit_reason]||x.exit_reason||'')}</td>`+
-      `<td>${x.held_days==null?'—':x.held_days+' 日'}</td></tr>`);
-    $('paper-closed').innerHTML=closed.length
-      ? `<h3 class="paper-sub">已結交易</h3>`+paperTable(['標的','進出日期','股數','進出價','損益','報酬','原因','持有'],closed)
-      : '';
-    const orders=(p.orders||[]);
-    $('paper-orders').innerHTML=orders.length
-      ? `<h3 class="paper-sub">掛單中</h3>`+paperTable(['標的','掛單價','先看','停損','掛單日','剩餘交易日'],
-          orders.map(o=>`<tr><td>${esc(o.name)} ${esc(o.symbol)}</td><td>${o.limit}</td><td>${o.target}</td><td>${o.stop}</td><td>${esc(o.placed)}</td><td>${o.left}</td></tr>`))
-      : '';
-    $('paper-note').textContent=`這是模擬帳戶，沒有真實下單。報酬是以投入現金計算，已扣手續費 0.1425%／邊與賣出證交稅；`+
-      `限價單只在當日最低真的觸及時才算成交。`;
+    ['orders-section','paper-section'].forEach(id=>{$(id).hidden=!p;});
+    if(!p)return;
+    orders(p);
+    $('paper-accounts').innerHTML=p.accounts.map(a=>account(a,p)).join('');
+    const r=p.retired;
+    $('paper-note').textContent='這是模擬帳戶，沒有真實下單；報酬已扣手續費與證交稅。'+
+      (r?`原本的波段帳戶（${r.started_day} 起）已在 ${r.day} 停用：${r.trades} 筆賺 ${r.wins} 筆，共虧 ${money(-r.net)} 元，剩下的 ${money(r.cash)} 元平分到這兩個帳戶。`:'');
   }
-
 
   // --- The three agents (scoreboard.py) ------------------------------------------------------------
   // One card each, in the order of a trading journal: what it made, how often it won, what a trade is
@@ -223,7 +178,6 @@
     const list=data.agents,box=$('agents-section');
     if(!Array.isArray(list)||!list.length){box.hidden=true;return;}
     box.hidden=false;
-    const num=(n,d=2)=>n==null?'—':Number(n).toLocaleString('zh-TW',{maximumFractionDigits:d});
     const signed=(n,d=2)=>n==null?'—':`${n>0?'+':''}${num(n,d)}`;
     const cell=(label,value,cls)=>`<div><dt>${esc(label)}</dt><dd class="${cls||''}">${value}</dd></div>`;
     $('agents').innerHTML=list.map(a=>{
@@ -249,19 +203,17 @@
         (rows?`<div class="paper-scroll"><table class="paper-table"><thead><tr><th>日期</th><th>${a.unit==='元'?'股票':'商品・方向'}</th><th>損益</th><th>${a.unit==='元'?'報酬':'份'}</th></tr></thead><tbody>${rows}</tbody></table></div>`:'<p class="agent-note">還沒有已結束的交易。</p>')+
         `</article>`;
     }).join('');
-    $('agents-note').textContent='獲利因子＝總獲利除以總虧損，大於 1 才是賺錢。平均每筆的「份」是以每筆原本設定的最大虧損為 1 份；台股模擬帳戶沒有固定虧損額，改用每筆報酬率。外匯是券商模擬帳戶，台股兩個是模擬帳戶，只有幣安是真錢。';
+    $('agents-note').textContent='獲利因子＝總獲利除以總虧損，大於 1 才是賺錢。平均每筆的「份」是以每筆原本設定的最大虧損為 1 份；台股模擬帳戶沒有固定虧損額，改用每筆報酬率。外匯是券商模擬帳戶，台股兩個也是模擬帳戶，只有幣安是真錢。';
   }
 
   function draw(){
-    $('last-scan').textContent=`最後掃描 ${clockText(data.generated_at)}`;
+    $('last-scan').textContent=`最後更新 ${clockText(data.generated_at)}`;
     $('market-date').textContent=`${new Date().toLocaleDateString('zh-TW',{timeZone:'Asia/Taipei'})} · 台北`;
     $('notice').hidden=true;
-    agents();scan();paper();system();
+    agents();paper();system();
   }
-  // It needs the schema, a known mode, and tonight's scan -- without which there is nothing to say.
   function accept(next){
-    if(next.schema_version!==1||!['live','simulation','initializing'].includes(next.mode))throw new Error('資料格式不相容，等待主機更新');
-    if(!next.scan||!Array.isArray(next.scan.candidates))throw new Error('今天的掃描資料不完整');
+    if(next.schema_version!==2||!['live','simulation','initializing'].includes(next.mode))throw new Error('資料格式不相容，等待主機更新');
     return next;
   }
 

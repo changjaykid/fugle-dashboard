@@ -75,3 +75,9 @@
 .agent-note{font-size:.84rem;color:#5b6166;margin:8px 0 0}
 .agent .paper-table td,.agent .paper-table th{padding:6px 6px;min-width:0}
 .agent .paper-table td:first-child{min-width:0;color:#5b6166}
+.account-name{display:flex;gap:10px;align-items:baseline;margin:20px 0 4px;font-size:1.05rem}
+.account-name .muted{font-size:.8rem;font-weight:400}
+.stat>span{display:block}
+.stat-label{color:var(--muted);font-size:.78rem}
+.stat-value{font-size:1.05rem;font-weight:700;margin:2px 0}
+.stat .muted{font-size:.75rem}
