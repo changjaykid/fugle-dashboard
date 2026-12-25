@@ -21,13 +21,15 @@ from __future__ import annotations
 
 import json
 import sqlite3
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 from .domain import TW
 from . import paper, revenue_book
 
 HOME = Path.home()
+NEW_YORK = ZoneInfo('America/New_York')
 CRYPTO_DB = HOME / 'kid-ai-agent-os/.runtime/kid-os.sqlite3'
 FOREX_DB = HOME / 'kid-forex-observer-research-20260926/.forex-runtime/.runtime/kid-os.sqlite3'
 RECENT = 8
@@ -53,6 +55,13 @@ def _tables(db):
     return {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
 
 
+def _broker_time(stamp):
+    """When something happened, from the clock on the wall at EBC: seven hours ahead of New York all year. Read as
+    UTC until 2026-12-25, it dated a third of the closes one day early."""
+    wall = datetime.fromtimestamp(stamp, timezone.utc).replace(tzinfo=None) - timedelta(hours=7)
+    return wall.replace(tzinfo=NEW_YORK).astimezone(TW)
+
+
 def _crypto_rule(strategy):
     if not strategy:
         return '主規則'
@@ -65,10 +74,14 @@ def crypto_trades(path=CRYPTO_DB):
     try:
         if 'execution_events' not in _tables(db):
             return []
-        out = []
-        for at_ms, raw in db.execute(
-                "SELECT at_ms, payload FROM execution_events WHERE kind='settled' ORDER BY at_ms"):
+        # A result read again is written beside the first one, at the same time: the newest about a trade counts.
+        settled = {}
+        for ident, at_ms, raw in db.execute(
+                "SELECT id, at_ms, payload FROM execution_events WHERE kind='settled' ORDER BY at_ms, rowid"):
             t = json.loads(raw)
+            settled[t.get('client_id') or ident] = at_ms, t
+        out = []
+        for at_ms, t in settled.values():
             if t.get('net_pnl') is None:
                 continue
             entry, stop, qty = t.get('entry'), t.get('stop'), t.get('quantity')
@@ -108,13 +121,13 @@ def forex_trades(path=FOREX_DB):
             plan = intent.get('plan') or {}
             loss = float(intent.get('estimated_loss') or 0)
             net = closing[position]
-            out.append({'day': datetime.fromtimestamp(closed_at[position], timezone.utc).date().isoformat(),
+            out.append({'day': _broker_time(closed_at[position]).date().isoformat(), 'at': closed_at[position],
                         'symbol': NAMES.get(plan.get('symbol'), plan.get('symbol')),
                         'side': {'BUY': '多', 'SELL': '空', 'buy': '多', 'sell': '空',
                                  'LONG': '多', 'SHORT': '空'}.get(plan.get('side'), plan.get('side')),
                         'kind': RULES.get(plan.get('playbook_id'), '其他規則'),
                         'net': round(net, 2), 'r': round(net / loss, 2) if loss else None})
-        out.sort(key=lambda t: t['day'])
+        out.sort(key=lambda t: t.pop('at'))
         return out
     finally:
         db.close()

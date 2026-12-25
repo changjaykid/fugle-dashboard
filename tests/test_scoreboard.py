@@ -3,6 +3,7 @@ import shutil
 import sqlite3
 import tempfile
 import unittest
+from datetime import datetime, timezone
 from pathlib import Path
 
 from stock_radar import paper, revenue_book, scoreboard
@@ -66,6 +67,17 @@ class Scoreboard(unittest.TestCase):
         trades = scoreboard.forex_trades(self.forex_db())
         self.assertEqual([(t['symbol'], t['side'], t['net'], t['r'], t['kind']) for t in trades],
                          [('黃金', '多', 29.0, 2.9, '均線交叉'), ('歐元', '空', -11.0, -1.1, '均線交叉')])
+
+    def test_a_result_read_again_replaces_the_first_one(self):
+        first = {'client_id': 'x:1', 'symbol': 'ETHUSDT', 'entry': 1395.15, 'stop': 1411.81, 'quantity': 0.08, 'net_pnl': -1.44}
+        trades = scoreboard.crypto_trades(self.crypto_db([(1796466900000, first), (1796466900000, {**first, 'net_pnl': -1.4628})]))
+        self.assertEqual([t['net'] for t in trades], [-1.4628])
+
+    def test_a_forex_close_is_dated_in_taipei_not_by_the_brokers_clock(self):
+        for wall, taipei in (((2026, 12, 23, 18, 38), '2026-12-24 00:38'), ((2026, 12, 23, 17, 59), '2026-12-23 23:59'),
+                             ((2026, 7, 1, 19, 0), '2026-07-02 00:00')):
+            stamp = datetime(*wall, tzinfo=timezone.utc).timestamp()
+            self.assertEqual(scoreboard._broker_time(stamp).strftime('%Y-%m-%d %H:%M'), taipei)
 
     def test_the_other_agents_databases_are_never_written(self):
         path = self.crypto_db([])
