@@ -2,6 +2,7 @@
 import argparse,datetime,fcntl,json,os,pathlib,subprocess,sys,time
 from zoneinfo import ZoneInfo
 H=pathlib.Path.home(); R=H/'kid-agent-os/services/stock-radar'; W=H/'kid-agent-os/services/stock-web'; D=H/'kid-agent-data/stock-radar'; PY='/usr/local/bin/python3'
+CLI=[PY,'-m','stock_radar.cli','--db',str(D/'prod.db')]
 os.umask(0o077)
 os.environ["PYTHONPATH"]=str(R)
 os.environ["STOCK_RADAR_FUGLE_CONFIG"]=str(H/".openclaw/workspace/fugle-dashboard/engine/config.json")
@@ -67,15 +68,38 @@ def alert(text):
                           'status':'alert_undelivered','error_type':type(e).__name__}),
               file=sys.stderr,flush=True)
 
+def publish(now):
+    """Export what the three agents have recorded, encrypt it and push it to the site.
+
+    Until 2026-12-26 this ran only at the end of `refresh` and `close`, so the Crypto and Forex figures,
+    which change at any hour, stood still from 06:30 to 18:00: four positions closed that day at noon and
+    16:00 were still shown as open. It reads the local databases only, no exchange and no model."""
+    # The site is GitHub Pages: anything published answers 200 to anyone with the URL, so the
+    # payload is encrypted before it is committed (tools/encrypt_payload.py). The password lives in
+    # a 600 file outside both repositories.
+    staging=D/'radar-public.json'
+    run(CLI+['export','--out',str(staging),'--mode','live'])
+    run([PY,'tools/encrypt_payload.py','--in',str(staging),
+         '--out',str(W/'docs/radar.enc.json'),
+         '--password-file',str(D/'site-password')])
+    staging.unlink(missing_ok=True)
+    run(['git','add','docs/radar.enc.json','docs/index.html',
+         'docs/radar.js','docs/radar.css'],W)
+    dirty=run(['git','diff','--cached','--name-only'],W)
+    if dirty:run(['git','commit','-m','Refresh public stock research '+now.strftime('%Y-%m-%d')],W)
+    run(['git','push','origin','HEAD:main'],W)
+
 def main():
-    p=argparse.ArgumentParser();p.add_argument('task',choices=['refresh','notify','recheck','close','weekly','outlook','intraday']);p.add_argument('--manual',action='store_true');a=p.parse_args();now=datetime.datetime.now(ZoneInfo('Asia/Taipei'))
+    p=argparse.ArgumentParser();p.add_argument('task',choices=['refresh','notify','recheck','close','weekly','outlook','intraday','publish']);p.add_argument('--manual',action='store_true');a=p.parse_args();now=datetime.datetime.now(ZoneInfo('Asia/Taipei'))
     # launchd can catch up a calendar event after wake: do not send a late morning report.
     if not a.manual:
         # close at 18:00: TWSE publishes the daily P/E file (BWIBBU_d) after 16:30. Keep this in
         # sync with local.kid.stock.close.plist.
         # intraday runs at several points; every other task has one scheduled minute.
         windows={'refresh':[390],'notify':[530],'recheck':[535],'close':[1080],'weekly':[600],'outlook':[1200],
-                 'intraday':[545,600,660,720,800]}[a.task]
+                 'intraday':[545,600,660,720,800],
+                 # Clear of every other job's minute; the 4-hour bars close on the hour.
+                 'publish':[h*60+m for h in range(24) for m in (10,40)]}[a.task]
         if a.task in ('weekly','outlook') and now.weekday()!={'weekly':5,'outlook':6}[a.task]:return
         if not any(t<=now.hour*60+now.minute<=t+5 for t in windows):return
     # Kill switch (no LLM, no network): `touch ~/kid-agent-data/stock-radar/PAUSED` stops every stock job; rm resumes.
@@ -107,8 +131,9 @@ def main():
                                       'waited_seconds':180 if patient else 0}),flush=True)
                     return
                 time.sleep(5)
-        cli=[PY,'-m','stock_radar.cli','--db',str(D/'prod.db')]
-        if a.task=='intraday':
+        if a.task=='publish':
+            publish(now)
+        elif a.task=='intraday':
             # The 09:05 run is the first thing after the only pre-open send, so it is where a missing
             # morning message is still worth acting on; at 18:00 the trading day is already over.
             if now.hour*60+now.minute<550:
@@ -135,9 +160,9 @@ def main():
             try:trading_today=bool(_s.meta('trading_calendar')) and _trading(now.date(),_s.meta('trading_calendar'))
             except Exception:trading_today=False
             finally:_s.close()
-            for cmd in ['sync-universe','sync-calendar']:resilient(cli+[cmd],cmd)
+            for cmd in ['sync-universe','sync-calendar']:resilient(CLI+[cmd],cmd)
             # Who is halted or under disposition: a warning beside a name on the page, not a condition of the rule.
-            secondary(cli+['sync-risk'],'sync-risk',attempts=3)
+            secondary(CLI+['sync-risk'],'sync-risk',attempts=3)
             # Full market: add the latest session (a few requests). The accounts are settled on it and the ranking
             # is made from it, so it is primary.
             run([PY,'-m','stock_radar.market','--db',str(D/'prod.db')])
@@ -169,23 +194,10 @@ def main():
                     if done.get('date')!=str(now.date()) or sorted(done.get('steps') or [])!=sorted(FAILED):
                         alert(f"【股票】⚠️ {now:%m-%d} 收盤後有步驟失敗：{'、'.join(STEPS.get(x,x) for x in FAILED)}\n相關數字可能停在前一天")
                         from stock_radar.store import atomic_json as _aj;_aj(seen,{'date':str(now.date()),'steps':FAILED})
-            run(cli+['backup','--out',str(D/('backup-'+now.strftime('%Y%m%d-%H%M%S')+'.db'))])
+            run(CLI+['backup','--out',str(D/('backup-'+now.strftime('%Y%m%d-%H%M%S')+'.db'))])
             # Retention: newest 14 database backups.
             for old in sorted(D.glob('backup-*.db'))[:-14]:old.unlink()
-            # The site is GitHub Pages: anything published answers 200 to anyone with the URL, so the
-            # payload is encrypted before it is committed (tools/encrypt_payload.py). The password lives in
-            # a 600 file outside both repositories.
-            staging=D/'radar-public.json'
-            run(cli+['export','--out',str(staging),'--mode','live'])
-            run([PY,'tools/encrypt_payload.py','--in',str(staging),
-                 '--out',str(W/'docs/radar.enc.json'),
-                 '--password-file',str(D/'site-password')])
-            staging.unlink(missing_ok=True)
-            run(['git','add','docs/radar.enc.json','docs/index.html',
-                 'docs/radar.js','docs/radar.css'],W)
-            dirty=run(['git','diff','--cached','--name-only'],W)
-            if dirty:run(['git','commit','-m','Refresh public stock research '+now.strftime('%Y-%m-%d')],W)
-            run(['git','push','origin','HEAD:main'],W)
+            publish(now)
         else:
             sys.path.insert(0,str(R))
             from stock_radar.store import Store
@@ -202,7 +214,7 @@ def main():
                     secondary([PY,'-m','stock_radar.revenue_book',step,'--db',str(D/'prod.db')],'revenue '+step)
                 # Trial prices take up to three minutes for a full list, so they are fetched now and 08:55 only
                 # sends. The list stands without them.
-                secondary(cli+['sync-quotes','--source','fugle','--candidates'],'sync-quotes')
+                secondary(CLI+['sync-quotes','--source','fugle','--candidates'],'sync-quotes')
             sent=D/'morning-message.json'
             today=json.loads(sent.read_text()) if sent.exists() else {}
             today=today if today.get('date')==str(now.date()) else {}
