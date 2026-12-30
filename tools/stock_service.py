@@ -166,8 +166,8 @@ def main():
             # Full market: add the latest session (a few requests). The accounts are settled on it and the ranking
             # is made from it, so it is primary.
             run([PY,'-m','stock_radar.market','--db',str(D/'prod.db')])
-            # Last month's revenue from MOPS and, on the first trading day after the 10th, the list bought at that
-            # day's open (revenue_book). One written after the open is never traded; 08:50 tries again.
+            # Last month's revenue from MOPS, then the order the stocks are wanted in and the list bought at today's
+            # open (revenue_book). One written after the open is never traded; 08:50 tries again.
             secondary([PY,'-m','stock_radar.revenue_book','sync','--db',str(D/'prod.db')],'revenue sync',attempts=3)
             if a.task=='refresh':
                 secondary([PY,'-m','stock_radar.revenue_book','plan','--db',str(D/'prod.db')],'revenue plan')
@@ -186,6 +186,8 @@ def main():
                 # here must not cost the message, which then says the account is not settled.
                 secondary([PY,'-m','stock_radar.revenue_book','run','--db',str(D/'prod.db'),
                            '--out',str(D/'revenue-latest.json')],'revenue_book')
+                # Tonight's order of the stocks, for the page; tomorrow's 06:30 writes the list that is traded.
+                secondary([PY,'-m','stock_radar.revenue_book','plan','--db',str(D/'prod.db')],'revenue plan')
                 secondary([PY,'-m','stock_radar.close_review','--db',str(D/'prod.db'),'--send'],'close_review')
                 # A secondary step that fails silently makes every number downstream of it stale.
                 if FAILED:
@@ -208,8 +210,7 @@ def main():
                 if not cal or not is_trading_day(now.date(),cal):return
             finally:s.close()
             if a.task=='notify':
-                # A month hangs on one list: when 06:30 could not write it there is still time before the open.
-                # Both return at once on every other morning.
+                # When 06:30 could not write today's list there is still time before the open.
                 for step in ('sync','plan'):
                     secondary([PY,'-m','stock_radar.revenue_book',step,'--db',str(D/'prod.db')],'revenue '+step)
                 # Trial prices take up to three minutes for a full list, so they are fetched now and 08:55 only

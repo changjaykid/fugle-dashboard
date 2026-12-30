@@ -5,7 +5,7 @@ company does before deciding to buy. The industry is already on the instrument; 
 the 「主要經營業務」 field of the company's basic data on MOPS (公開資訊觀測站), which every listed
 company files itself.
 
-Fetched only for what the accounts hold or are about to buy, one request a second and MAX_FETCH a run
+Fetched only for what the accounts hold and the first of the ranking, one request a second and MAX_FETCH a run
 (the rest at the next one), and kept as the fact `profile` for ninety days, since a company's line of
 business does not change week to week. A failed fetch leaves
 the previous text, or none; it never blocks the night's work. A run in which every fetch failed is an error, and is said.
@@ -51,13 +51,15 @@ def fetch(symbol, http=None):
 
 
 def wanted(store):
-    """Every name the accounts hold or are about to buy."""
+    """Every name the accounts hold or are about to buy, then the rest of what the page calls worth buying."""
     from . import revenue_book
     symbols = []
     for account in revenue_book.ACCOUNTS:
         book = revenue_book.load_book(store, account)
         symbols += [p['symbol'] for p in (revenue_book.orders(store, account) or {}).get('buys', [])]
         symbols += list(book.positions) if book else []
+    for account in revenue_book.ACCOUNTS:
+        symbols += [r['symbol'] for r in (store.meta(account.meta('ranking')) or {}).get('rows', [])[:revenue_book.TOP]]
     return list(dict.fromkeys(symbols))
 
 

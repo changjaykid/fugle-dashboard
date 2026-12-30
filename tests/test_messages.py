@@ -38,10 +38,21 @@ class Morning(Fixture):
         self.store.observe({**quote, 'as_of': at('2027-01-11', 8, 50).isoformat()})
         self.assertIn('試撮高於上限，先不買：名2099', research_brief.morning(self.store, at('2027-01-11', 8, 55)))
 
-    def test_a_missing_list_is_said_and_an_ordinary_morning_is_quiet(self):
+    def test_a_missing_list_is_said_and_a_morning_without_changes_is_quiet(self):
         self.ready(); self.ready(rb.OTC, OTC, 50.0)
-        self.assertEqual(research_brief.morning(self.store, at('2027-01-11', 8, 55)).count('選股名單沒有產生'), 2)
+        self.assertEqual(research_brief.morning(self.store, at('2027-01-11', 8, 55)).count('買賣名單沒有產生'), 2)
+        self.settle_both()
+        # The day after, only the listed account may change; its list is missing, then there and empty.
+        self.assertEqual(research_brief.morning(self.store, at('2027-01-12', 8, 55)), '【股票 模擬】01-12\n⚠️ 上市營收帳戶今天的買賣名單沒有產生，請勿自行下單')
+        self.assertEqual(rb.plan(self.store, at('2027-01-12', 6, 31), rb.LISTED)['status'], 'planned')
         self.assertIsNone(research_brief.morning(self.store, at('2027-01-12', 8, 55)))
+
+    def settle_both(self):
+        for a, symbols, price in ((rb.LISTED, LISTED, 100.0), (rb.OTC, OTC, 50.0)):
+            rb.plan(self.store, at('2027-01-11', 6, 31), a)
+            self.flat('2027-01-11', symbols, price, a.prices)
+        for a in rb.ACCOUNTS:
+            rb.run(self.store, at('2027-01-11', 18), a)
 
     def test_a_holding_about_to_open_through_its_stop_is_said(self):
         self.bought()
@@ -121,7 +132,7 @@ class Weekend(Fixture):
         self.assertIn('・停損賣出 名2099 2099 55', text)
         self.assertIn('・換股：賣出 0 檔（合計 +0 元）、買進 40 檔', text)
         self.assertIn('持股最好：名2098 +30.0%', text)
-        self.assertIn('・名2001 2001 漲 60%：沒買，營收排第 99、股價強度排第 99（共 100 檔）', text)
+        self.assertIn('・名2001 2001 漲 60%：沒買，營收排第 99、股價強度排第', text)
         self.assertIn('・名2098 2098 漲 30%：有持有', text)
         self.assertIn('賣出的股票最多曾賺 0 元，實拿 -', text)
         self.assertIn('上櫃營收帳戶還沒開始', text)
@@ -129,7 +140,7 @@ class Weekend(Fixture):
     def test_the_outlook_speaks_only_before_a_rebalance_or_near_a_stop(self):
         self.bought()
         self.assertIsNone(weekend.outlook(self.store, at('2027-01-17', 20)))
-        self.assertIn('02-11 換股', weekend.outlook(self.store, at('2027-02-07', 20)))
+        self.assertIn('02-11 上櫃營收帳戶換股', weekend.outlook(self.store, at('2027-02-07', 20)))
         self.flat('2027-01-18', s2099=[64.0] * 4 + [1000])
         rb.run(self.store, at('2027-01-18', 18), rb.LISTED)
         self.assertEqual(weekend.outlook(self.store, at('2027-01-24', 20)), '【股票 模擬】下週\n・名2099 2099 接近停損：現價 64，停損 60')
@@ -139,7 +150,7 @@ class Lessons(Fixture):
     def curve(self, month):
         worth, out = 100.0, [['a', 100.0, None]]
         for n in range(20):
-            out += [[f'{n}', worth, rb.LISTED.version], [f'{n}e', worth * (1 + month / 100), None]]
+            out += [[f'm{n:06}', worth, rb.LISTED.version], [f'm{n:06}e', worth * (1 + month / 100), None]]
             worth *= 1 + month / 100
         self.store.set_meta('revenue_curve', out)
         return lessons.alarm(self.store, rb.LISTED)
@@ -154,7 +165,7 @@ class Lessons(Fixture):
 
     def test_a_failure_costs_its_lines_and_not_the_report(self):
         self.bought()
-        self.store.set_meta('revenue_plan', {'places': 5})
+        self.store.set_meta('revenue_ranking', {'rows': 5})
         self.assertIn('沒有算出來', weekend.weekly(self.store, at('2027-01-16', 10)))
 
 

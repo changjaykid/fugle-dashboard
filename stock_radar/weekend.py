@@ -1,7 +1,7 @@
 """Weekend reports for the accounts the agent trades: what the week did, and what is waiting for next week.
 
 Saturday, one message: each account's value, what was sold and bought, its best and worst holdings, and what the week
-had to teach (lessons.py). Sunday only when the coming week has a rebalance or a holding is close to its stop. Neither
+had to teach (lessons.py). Sunday only when the coming week has a monthly change or a holding is close to its stop. Neither
 repeats the rules or the backtest (2026-12-24: 廢話太多); those are on the site.
 """
 import argparse
@@ -55,18 +55,18 @@ def weekly(store, now):
     parts = [account_lines(store, account, monday) for account in revenue_book.ACCOUNTS]
     lines = [f'【股票 模擬 週報】{monday[5:]}～{now:%m-%d}', *(line for part in parts for line in part)]
     if not any((revenue_book.load_book(store, a) or paper.Book(0)).positions for a in revenue_book.ACCOUNTS):
-        day = revenue_book.next_rebalance(str(now.date()), store.meta('trading_calendar'))
+        day = revenue_book.coming(now.date(), store.meta('trading_calendar'))
         if day:
-            lines.append(f'{day[5:]} 開盤開始買進')
+            lines.append(f'{day:%m-%d} 開盤開始買進')
     return '\n'.join(lines)[:MESSAGE_CHAR_LIMIT]
 
 
 def outlook(store, now):
     """What the coming week holds, or None when nothing is waiting."""
     lines = []
-    day = revenue_book.next_rebalance(str(now.date()), store.meta('trading_calendar'))
-    if day and day <= str(now.date() + timedelta(days=7)):
-        lines.append(f'{day[5:]} 換股，買賣名單當天開盤前送出')
+    day = revenue_book.coming(now.date(), store.meta('trading_calendar'), revenue_book.rebalance_day)
+    if day and day <= now.date() + timedelta(days=7):
+        lines += [f'{day:%m-%d} {a.name}換股，買賣名單當天開盤前送出' for a in revenue_book.ACCOUNTS if not a.daily]
     for account in revenue_book.ACCOUNTS:
         book = revenue_book.load_book(store, account)
         for p in (book.positions.values() if book else ()):

@@ -21,26 +21,25 @@ def trial(s, symbol, now):
 
 
 def morning(s, now):
-    """The pre-open message: on a rebalance day what each account buys and sells, and any other morning only a holding
-    about to open through its stop. None when there is nothing to do; stock_service still notices a run that never came."""
+    """The pre-open message: what each account buys and sells at this open, a list that should be there and is not, and a
+    holding about to open through its stop. None when there is nothing to do; stock_service still notices a run that never came."""
     day, lines = str(now.date()), []
     accounts = revenue_book.ACCOUNTS
-    due = revenue_book.rebalance_day(now.date(), s.meta('trading_calendar'))
     for n, account in enumerate(accounts):
-        order = revenue_book.orders(s, account)
-        if order and order['day'] == day:
+        order, book = revenue_book.orders(s, account), revenue_book.load_book(s, account)
+        order = order if order and order['day'] == day else None
+        if order and (order['buys'] or order['sells']):
             room = (MESSAGE_CHAR_LIMIT - 40 - len('\n'.join(lines))) // (len(accounts) - n) - 1
             high = [p['name'] for p in order['buys'] if (trial(s, p['symbol'], now) or 0) > p['cap']]
             warned = ['⚠️ 試撮高於上限，先不買：' + revenue_book.listing(high, 200)] if high else []
             lines += revenue_book.morning_lines(account, order, room - len('\n'.join(warned))) + warned
-        elif due:
-            lines.append(f'⚠️ {account.name}今天該換股，但選股名單沒有產生，請勿自行下單')
-        else:
-            book = revenue_book.load_book(s, account)
-            for p in (book.positions.values() if book else ()):
-                price = trial(s, p['symbol'], now)
-                if price and price <= p['stop']:
-                    lines.append(f"・{p['name']} {p['symbol']} 試撮 {price:g} 已跌破停損 {p['stop']:g}，開盤賣出")
+        elif not order and revenue_book.due(account, book, now.date(), s.meta('trading_calendar')):
+            lines.append(f'⚠️ {account.name}今天的買賣名單沒有產生，請勿自行下單')
+        leaving = {x['symbol'] for x in order['sells']} if order else set()
+        for p in (book.positions.values() if book else ()):
+            price = trial(s, p['symbol'], now)
+            if price and price <= p['stop'] and p['symbol'] not in leaving:
+                lines.append(f"・{p['name']} {p['symbol']} 試撮 {price:g} 已跌破停損 {p['stop']:g}，開盤賣出")
     return '\n'.join([f'【股票 模擬】{now:%m-%d}', *lines])[:MESSAGE_CHAR_LIMIT] if lines else None
 
 

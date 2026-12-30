@@ -22,9 +22,9 @@ def watched(s):
     return out
 
 def quoted(s):
-    """What the pre-open quotes are fetched for: today's buys on a rebalance morning, else the holdings."""
+    """What the pre-open quotes are fetched for: today's buys first, then the holdings."""
     buys=[p['symbol'] for a in revenue_book.ACCOUNTS for p in (revenue_book.orders(s,a) or {}).get('buys',[])]
-    return buys or list(watched(s))
+    return list(dict.fromkeys(buys+list(watched(s))))
 
 def state(s,quotes):
     events=[]

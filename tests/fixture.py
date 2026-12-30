@@ -12,7 +12,7 @@ from stock_radar.store import Store
 
 # 2027-01: the 9th and 10th are a weekend, so the 11th (Monday) is the rebalance day.
 SCHEDULE = {'closed_dates': {}, 'roc_years': [114, 115, 116]}
-LISTED = [str(2000 + i) for i in range(100)]
+LISTED = [str(1940 + i) for i in range(160)]     # 2099 is the best of them, more than an account ever keeps
 OTC = [str(6000 + i) for i in range(100)]
 
 
@@ -59,7 +59,7 @@ class Fixture(unittest.TestCase):
         """The year of sessions before `last`, the revenue tables, and the account opened on `last`'s evening."""
         for day in sessions(last, rb.HIGH_SESSIONS + 5):
             self.flat(day, symbols, price, account.prices)
-        self.bars(sessions(last, 200)[0], {s: [price * (1 + 0.002 * (99 - i))] * 4 + [1000] for i, s in enumerate(symbols)},
+        self.bars(sessions(last, 200)[0], {s: [price * (1 + 0.002 * (len(symbols) - 1 - i))] * 4 + [1000] for i, s in enumerate(symbols)},
                   account.prices)
         self.store.set_meta(account.meta('months'), {'months': months_for({s: 0.01 * i for i, s in enumerate(symbols)}),
                                                      'fetched': {}})

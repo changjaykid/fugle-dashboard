@@ -43,8 +43,9 @@ def kept(sold):
 
 
 def risers(store, account, book, monday):
-    """The week's biggest risers among the stocks the last rebalance ranked, and why each was or was not held."""
-    places = (store.meta(account.meta('plan')) or {}).get('places')
+    """The week's biggest risers among the ranked stocks, and why each was or was not held."""
+    ranked = (store.meta(account.meta('ranking')) or {}).get('rows', [])
+    places = {r['symbol']: (r['sur_place'], r['high_place']) for r in ranked}
     prices = market.split_adjust(market.load(store, account.prices, 15))
     before = [table for day, table in prices if day < monday]
     if not places or not before or prices[-1][0] < monday:
@@ -55,7 +56,7 @@ def risers(store, account, book, monday):
     for symbol in sorted(rose, key=lambda s: -rose[s])[:RISERS]:
         if rose[symbol] <= 0:
             break
-        _, revenue, high = places[symbol]
+        revenue, high = places[symbol]
         if symbol in book.positions or any(c['symbol'] == symbol and c['exit_day'] >= monday for c in book.closed):
             did = '有持有'
         else:
