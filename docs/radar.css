@@ -41,21 +41,26 @@
    phone it pushed the whole page sideways (1,763px against 375). Now that the account is the page's
    main content rather than a section below the fold, that matters. Break it anywhere. */
 #paper-note{overflow-wrap:anywhere;word-break:break-word}
-/* Tonight's orders, one card each: what the company is, what the order risks and aims at, how much of
-   the account it takes, who has been buying, and the few fundamentals that say whether there is
-   anything behind the price. */
-.picks{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(300px,100%),1fr));gap:12px;margin:10px 0}
-.pick{background:#fff;border:1px solid #e3e8ea;border-radius:12px;padding:14px 16px}
-.pick-head{display:flex;justify-content:space-between;align-items:baseline;gap:8px}
-.pick-name{font-size:1.05rem;font-weight:650}
-.pick-industry{font-size:.78rem;color:#5b6166;white-space:nowrap}
-.pick-business{margin:4px 0 10px;font-size:.8rem;line-height:1.45;color:#5b6166}
-.pick-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px 10px;margin:0}
-.pick-grid div{min-width:0}
-.pick-grid dt{font-size:.7rem;color:#7a8189}
-.pick-grid dd{margin:1px 0 0;font-size:.92rem;font-weight:600;font-variant-numeric:tabular-nums}
-.pick-grid dd small{display:block;font-size:.72rem;font-weight:400;color:#5b6166}
-.pick-record{margin:6px 0 2px;font-size:.8rem;color:#5b6166}
+/* The accounts, and one card a stock: may it be bought, up to what price, and why. */
+.account{background:#fff;border:1px solid #e3e8ea;border-radius:12px;padding:14px 16px;min-width:0}
+.account-head{display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:6px}
+.account-head h3{margin:0;font-size:1.05rem}
+.account-next{margin:12px 0 4px;padding:10px 12px;border-radius:8px;background:#f1f6f2;font-size:.9rem;line-height:1.7}
+.acts{list-style:none;margin:4px 0 0;padding:0;font-size:.84rem;line-height:1.5}
+.acts li{display:grid;grid-template-columns:44px 36px 1fr;gap:6px;padding:5px 0;border-bottom:1px solid #eceef0}
+.act-buy{color:#1d566d}.act-sell{color:#8b6106}
+.find .search{max-width:460px;background:#fff}
+.buys{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(330px,100%),1fr));gap:12px;margin:12px 0}
+.card{background:#fff;border:1px solid #e3e8ea;border-radius:12px;padding:14px 16px;min-width:0}
+.buy-head{display:flex;flex-wrap:wrap;align-items:center;gap:6px}
+.buy-head .paper-tag{margin-left:0}
+.buy-name{font-size:1.05rem;font-weight:650;margin-right:4px}
+.buy-industry{margin-left:auto;font-size:.78rem;color:#5b6166}
+.buy-why{margin:8px 0;font-size:.88rem;line-height:1.5}
+.buy-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px 10px;margin:0}
+.buy-grid dt{font-size:.72rem;color:#5b6166}
+.buy-grid dd{margin:1px 0 0;font-size:.95rem;font-weight:600;font-variant-numeric:tabular-nums}
+.buy-business{margin:10px 0 0;font-size:.8rem;line-height:1.45;color:#5b6166;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
 
 /* The three agents, one card each (scoreboard.py). */
 .agents{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(330px,100%),1fr));gap:12px;margin:10px 0}
@@ -75,9 +80,4 @@
 .agent-note{font-size:.84rem;color:#5b6166;margin:8px 0 0}
 .agent .paper-table td,.agent .paper-table th{padding:6px 6px;min-width:0}
 .agent .paper-table td:first-child{min-width:0;color:#5b6166}
-.account-name{display:flex;gap:10px;align-items:baseline;margin:20px 0 4px;font-size:1.05rem}
-.account-name .muted{font-size:.8rem;font-weight:400}
-.stat>span{display:block}
-.stat-label{color:var(--muted);font-size:.78rem}
-.stat-value{font-size:1.05rem;font-weight:700;margin:2px 0}
-.stat .muted{font-size:.75rem}
+
