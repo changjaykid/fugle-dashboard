@@ -81,3 +81,24 @@
 .agent .paper-table td,.agent .paper-table th{padding:6px 6px;min-width:0}
 .agent .paper-table td:first-child{min-width:0;color:#5b6166}
 
+
+/* The diary: each week against the goal, and every trade with its steps (stock_radar/diary.py). */
+.weeks{list-style:none;display:flex;flex-wrap:wrap;gap:4px;margin:6px 0 10px;padding:0}
+.weeks li{flex:1 0 44px;max-width:64px;display:grid;justify-items:center;padding:5px 2px;border-radius:7px;background:#eef1f4;font-size:.68rem;color:#5b6166}
+.weeks b{font-size:.9rem}.weeks em{font-style:normal;font-weight:600;font-variant-numeric:tabular-nums}.weeks i{font-style:normal}
+.weeks .met{background:#eaf6ee}.weeks .met b,.weeks .met em{color:#0f7a3d}
+.weeks .missed{background:#fbeeed}.weeks .missed b,.weeks .missed em{color:#b3261e}
+#diary-tabs{flex-wrap:wrap}
+.trade{background:#fff;border:1px solid #e3e8ea;border-radius:10px;margin:8px 0;font-size:.88rem}
+.trade summary{display:flex;align-items:center;gap:10px;padding:11px 14px;cursor:pointer;list-style:none}
+.trade summary::-webkit-details-marker{display:none}
+.trade summary::after{content:'＋';color:#7a8189}.trade[open] summary::after{content:'－'}
+.trade-at{color:#5b6166;font-size:.78rem;white-space:nowrap;font-variant-numeric:tabular-nums}
+.trade-what{flex:1;min-width:0}.trade-what small{display:block;font-size:.74rem;color:#5b6166}
+.trade dl{margin:0;padding:4px 14px 8px;line-height:1.6}
+.trade dl div{display:grid;grid-template-columns:72px minmax(0,1fr);gap:8px;padding:3px 0}
+.trade dt{color:#5b6166}.trade dd{margin:0;overflow-wrap:anywhere}
+.steps{list-style:none;margin:0;padding:8px 14px 12px;border-top:1px solid #eceef0;line-height:1.6}
+.steps li{display:grid;grid-template-columns:96px minmax(0,1fr);gap:8px}.steps span{color:#5b6166;font-size:.78rem;font-variant-numeric:tabular-nums}
+#diary-learned td small{display:block;max-width:190px;white-space:normal;font-size:.72rem;line-height:1.4;color:#5b6166}
+#diary-learned td,#diary-learned th{padding:6px 5px}#diary-learned td:first-child{min-width:0;white-space:normal}

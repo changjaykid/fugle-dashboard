@@ -72,8 +72,8 @@
     // Locked means there is nothing in the page to read, not merely that something is covering it:
     // the payload is dropped and everything drawn from it is blanked.
     data=null;
-    ['agents','agents-note','health','orders-stamp','orders-tabs','orders-list','orders-rule','find-result','paper-accounts','paper-holdings','paper-note'].forEach(id=>{$(id).innerHTML='';});
-    ['agents-section','orders-section','paper-section'].forEach(id=>{$(id).hidden=true;});
+    ['agents','agents-note','diary-tabs','diary-learned','diary-list','health','orders-stamp','orders-tabs','orders-list','orders-rule','find-result','paper-accounts','paper-holdings','paper-note'].forEach(id=>{$(id).innerHTML='';});
+    ['agents-section','diary-section','orders-section','paper-section'].forEach(id=>{$(id).hidden=true;});
     $('lock').hidden=false;document.querySelector('main').hidden=true;
     const err=$('lock-error');
     if(message){err.hidden=false;err.textContent=message;}else{err.hidden=true;}
@@ -222,18 +222,54 @@
         cell('平均每筆',per,swing(a.avg_r??a.avg_pct))+
         cell('最大回撤',a.trades?`${a.unit==='元'?money(a.max_drawdown):num(a.max_drawdown)} ${esc(a.unit)}${a.max_drawdown_pct!=null?`<small>起始資金的 ${num(a.max_drawdown_pct,1)}%</small>`:''}`:'—')+
         cell('起算日',esc(a.started_day||a.first_day||'—'))+
-        `</dl>${curveSvg(a.curve)}`+
+        `</dl>${curveSvg(a.curve)}${weekStrip(a)}`+
         (rows?`<div class="paper-scroll"><table class="paper-table"><thead><tr><th>日期</th><th>${a.unit==='元'?'股票':'商品・方向'}</th><th>損益</th><th>${a.unit==='元'?'報酬':'份'}</th></tr></thead><tbody>${rows}</tbody></table></div>`:'<p class="agent-note">還沒有已結束的交易。</p>')+
         `</article>`;
     }).join('');
     $('agents-note').textContent='獲利因子＝總獲利除以總虧損，大於 1 才是賺錢。平均每筆的「份」是以每筆原本設定的最大虧損為 1 份；台股模擬帳戶沒有固定虧損額，改用每筆報酬率。外匯是券商模擬帳戶，台股兩個也是模擬帳戶，只有幣安是真錢。';
   }
 
+  // --- The diary (stock_radar/diary.py): every trade, step by step, and what it taught ------------------
+  const CAUSE={cost:'行情幾乎沒走，賠在手續費和點差',market:'進場後行情變了',rule:'方向沒變，先被打到停損',unknown:'資料不夠，無法判斷'};
+  let teller=null,allTrades=false;
+  const at=t=>new Date(t*1000).toLocaleString('zh-TW',{timeZone:'Asia/Taipei',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hour12:false});
+  const plus=(n,unit)=>n==null?'—':`${n>0?'+':''}${unit==='元'?money(n):num(n)} ${esc(unit)}`;
+  function weekStrip(a){
+    const w=a.weeks||[];
+    if(!w.length)return '';
+    const met=w.filter(x=>x[1]>0).length,now=w[w.length-1];
+    const bars=w.map(([d,n],i)=>`<li class="${n>0?'met':n<0?'missed':''}"><b>${n>0?'✓':n<0?'✗':'–'}</b><span>${esc(day(d))}</span><em>${n?plus(n,a.unit).replace(/ .*/,''):'0'}</em>${i===w.length-1?'<i>本週</i>':''}</li>`).join('');
+    return `<h4 class="paper-sub">每週目標：本金成長</h4><p class="agent-note">本週目前 <span class="${swing(now[1])}">${plus(now[1],a.unit)}</span>；最近 ${w.length} 週有 ${met} 週成長。</p><ul class="weeks">${bars}</ul>`;
+  }
+  function trade(t){
+    const line=(k,v)=>v?`<div><dt>${k}</dt><dd>${v}</dd></div>`:'';
+    const result=t.closed?`<span class="${swing(t.net)}">${plus(t.net,t.unit)}</span>`:'<span class="tag buy">持有中</span>';
+    const risk=t.risk?`（碰到約賠 ${t.unit==='元'?money(t.risk):num(t.risk)} ${esc(t.unit)}${t.risk_pct!=null?`，帳戶的 ${num(t.risk_pct,1)}%`:''}）`:'';
+    return `<details class="trade"><summary><span class="trade-at">${at(t.opened)}</span><span class="trade-what"><strong>${esc(t.name)}</strong> ${esc(t.side||'')}<small>${esc(t.rule||'')}</small></span>${result}</summary>`+
+      `<dl>${line('為什麼',esc(t.why))}${line('數量',esc(t.size))}${line('進場',t.entry?num(t.entry,8):'')}${line('停損',t.stop?num(t.stop,8)+risk:'')}${line('停利',esc(t.take))}${line('移動停損',esc(t.trail))}`+
+      (t.closed?line('出場',`${t.exit_price?num(t.exit_price,8)+'，':''}${esc(t.exit_why)}`):'')+
+      line('復盤',t.review?esc(t.review.lesson):'')+`</dl>`+
+      `<ol class="steps">${t.steps.map(s=>`<li><span>${at(s[0])}</span>${esc(s[1])}</li>`).join('')}</ol></details>`;
+  }
+  function diary(){
+    const list=(data.agents||[]).filter(a=>a.diary),box=$('diary-section');
+    box.hidden=!list.length;
+    if(!list.length)return;
+    const a=list.find(x=>x.key===teller)||list[0];
+    $('diary-tabs').innerHTML=list.map(x=>`<button type="button" data-teller="${esc(x.key)}" aria-pressed="${x===a}">${esc(x.name)}</button>`).join('');
+    const rows=(a.learned||[]).map(r=>`<tr><td>${esc(r.rule)}${r.avg_best!=null?`<small>平均最多曾賺 ${num(r.avg_best)} 份</small>`:''}${r.cause?`<small>賠錢多半因為：${CAUSE[r.cause]}（${r.cause_count}／${r.causes} 筆）</small>`:''}</td><td>${r.trades} 筆<small>勝 ${num(r.wins/r.trades*100,0)}%</small></td>`+
+      `<td class="${swing(r.net)}">${plus(r.net,'')}</td><td>${r.avg_r==null?'—':`${r.avg_r>0?'+':''}${num(r.avg_r)} 份`}</td></tr>`);
+    $('diary-learned').innerHTML=rows.length?`<h4 class="paper-sub">每套打法學到什麼</h4>`+paperTable(['打法','筆數','損益','平均實拿'],rows):'';
+    const some=allTrades?a.diary:a.diary.slice(0,15);
+    $('diary-list').innerHTML=(some.length?some.map(trade).join(''):'<p class="muted">還沒有交易。</p>')+
+      (a.diary.length>15?`<button type="button" class="quiet load-more" id="diary-more">${allTrades?'只看前 15 筆':`看全部 ${a.diary.length} 筆`}</button>`:'');
+  }
+
   function draw(){
     $('last-scan').textContent=`最後更新 ${clockText(data.generated_at)}`;
     $('market-date').textContent=`${new Date().toLocaleDateString('zh-TW',{timeZone:'Asia/Taipei'})} · 台北`;
     $('notice').hidden=true;
-    agents();paper();system();
+    agents();diary();paper();system();
   }
   function accept(next){
     if(next.schema_version!==2||!['live','simulation','initializing'].includes(next.mode))throw new Error('資料格式不相容，等待主機更新');
@@ -257,6 +293,11 @@
   }
   $('refresh').addEventListener('click',load);
   $('find-input').addEventListener('input',find);
+  $('diary-section').addEventListener('click',e=>{
+    const tab=e.target.closest('[data-teller]');
+    if(tab){teller=tab.dataset.teller;allTrades=false;}else if(e.target.id==='diary-more')allTrades=!allTrades;else return;
+    diary();
+  });
   $('orders-section').addEventListener('click',e=>{
     const tab=e.target.closest('[data-board]');
     if(tab){board=tab.dataset.board;more=false;}else if(e.target.id==='orders-more')more=!more;else return;

@@ -4,7 +4,7 @@
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="color-scheme" content="light"><meta name="description" content="三個交易助理的成績、台股買賣名單、模擬帳戶與資料狀態。">
 <title>交易助理成績｜台股買賣名單</title>
-<link rel="stylesheet" href="radar.css?v=20261231"><script src="radar.js?v=20261231" defer></script>
+<link rel="stylesheet" href="radar.css?v=20270102"><script src="radar.js?v=20270102" defer></script>
 </head>
 <body>
 <header class="masthead"><a class="brand" href="./"><span class="brand-mark" aria-hidden="true">R</span><span>STOCK RADAR<small>三個交易助理的成績與台股買賣名單</small></span></a><div class="header-end"><a class="quiet" href="https://discord.com/channels/1492215198549807134/1493898877970153532" target="_blank" rel="noopener">開啟股票通知 ↗</a><span id="market-date">台北時間</span><button id="refresh" class="quiet">重新整理 <span aria-hidden="true">↻</span></button></div></header>
@@ -24,6 +24,8 @@
 <section class="intro"><div class="scan-stamp"><span class="dot" aria-hidden="true"></span><span id="last-scan">正在讀取資料</span></div></section>
 <div id="notice" class="notice" role="status" aria-live="polite">正在讀取資料…</div>
 <section id="agents-section" class="system-section" aria-labelledby="agents-title" hidden><div class="section-top"><div><h2 id="agents-title">三個交易助理成績</h2></div></div><div id="agents" class="agents"></div><p id="agents-note" class="muted"></p></section>
+<section id="diary-section" class="system-section" aria-labelledby="diary-title" hidden><div class="section-top"><div><h2 id="diary-title">交易日記</h2><p>每一筆單：為什麼下、多少、停損停利怎麼設、經過、學到什麼。點一筆看完整紀錄。</p></div></div>
+<div id="diary-tabs" class="scope-tabs"></div><div id="diary-learned"></div><div id="diary-list"></div></section>
 <section id="paper-section" class="system-section" aria-labelledby="paper-title" hidden><div class="section-top"><div><h2 id="paper-title">台股模擬帳戶</h2></div></div><div id="paper-accounts" class="agents"></div><div id="paper-holdings"></div><p id="paper-note" class="muted"></p></section>
 <section id="orders-section" class="system-section" aria-labelledby="orders-title" hidden><div class="section-top"><div><h2 id="orders-title">現在可以買的台股</h2></div><span id="orders-stamp" class="muted"></span></div>
 <div class="find"><label class="search"><span aria-hidden="true">⌕</span><input id="find-input" type="search" placeholder="輸入代號或名稱，看能不能買" aria-label="查一檔股票能不能買" autocomplete="off"></label><div id="find-result" aria-live="polite"></div></div>
